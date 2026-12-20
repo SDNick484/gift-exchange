@@ -13,7 +13,7 @@ def test_migrate_creates_every_table(con):
     names = {r["name"] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"meta","exchange","edition","person","edition_people","participant","pairing",
             "wish_item","profile_field","profile_value","login_failure","draw_exclusion","draw_preview"} <= names
-    assert con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "3"
+    assert con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "4"
 
 
 def test_migrate_is_idempotent(con):
@@ -34,7 +34,7 @@ def test_v1_database_upgrades_to_the_current_version_keeping_its_rows(tmp_path):
               "updated_at, updated_by) VALUES (7, 1, 1, 'Socks', 'https://example.com/s', 'blue', 3, 4, 5, 6, 'Alex')")
     assert "deleted_at" not in {r["name"] for r in c.execute("PRAGMA table_info(wish_item)")}
     db.migrate(c)
-    assert c.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(db.SCHEMA_VERSION) == "3"
+    assert c.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(db.SCHEMA_VERSION) == "4"
     row = c.execute("SELECT * FROM wish_item").fetchone()
     assert dict(row) == {"id": 7, "edition_id": 1, "person_id": 1, "title": "Socks", "url": "https://example.com/s",
                          "note": "blue", "sort_order": 3, "version": 4, "created_at": 5, "updated_at": 6,
@@ -80,24 +80,53 @@ def dump(c, tables=OLD_TABLES):
     return {t: sorted(tuple(r) for r in c.execute(f"SELECT * FROM {t}")) for t in tables}
 
 
-def test_populated_v2_database_upgrades_to_v3_keeping_every_row(tmp_path):
-    c = v2_database(str(tmp_path / "v2.db"))
+def upgraded(c, old_version):
+    """Migrates c to the current version and checks nothing the family typed moved: every old row is there column
+    for column (pairing rows gain bought_at = NULL), no table but pairing was redefined, and a second start is a
+    no-op. Returns the new sqlite_master {name: sql}."""
     before = dump(c)
     old_schema = {r["name"]: r["sql"] for r in c.execute("SELECT name, sql FROM sqlite_master")}
     db.migrate(c)
-    assert c.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "3"
     after = dump(c)
-    assert after.pop("meta") == [("schema_version", "3")] and before.pop("meta") == [("schema_version", "2")]
+    assert after.pop("meta") == [("schema_version", "4")] and before.pop("meta") == [("schema_version", old_version)]
+    assert all(row[3:] == (None,) for row in after["pairing"])       # v4: bought_at, empty for every old pair
+    after["pairing"] = [row[:3] for row in after["pairing"]]
     assert after == before                                           # every old row, column for column
     new_schema = {r["name"]: r["sql"] for r in c.execute("SELECT name, sql FROM sqlite_master")}
-    assert {k: new_schema[k] for k in old_schema} == old_schema       # no old table was rebuilt
-    assert {"draw_exclusion", "draw_preview"} <= set(new_schema)
-    assert c.execute("SELECT COUNT(*) FROM draw_exclusion").fetchone()[0] == 0
+    assert {k: new_schema[k] for k in old_schema if k != "pairing"} == {k: v for k, v in old_schema.items()
+                                                                        if k != "pairing"}  # no old table rebuilt
+    assert new_schema["pairing"].replace(", bought_at INTEGER", "") == old_schema["pairing"]   # only the column added
     assert c.execute("PRAGMA foreign_key_check").fetchall() == []
     snapshot = ([tuple(r) for r in c.execute("SELECT * FROM sqlite_master ORDER BY name")], dump(c))
     db.migrate(c)                                                    # a second start changes nothing
     assert ([tuple(r) for r in c.execute("SELECT * FROM sqlite_master ORDER BY name")], dump(c)) == snapshot
+    return new_schema
+
+
+def test_populated_v2_database_upgrades_keeping_every_row(tmp_path):
+    c = v2_database(str(tmp_path / "v2.db"))
+    new_schema = upgraded(c, "2")
+    assert {"draw_exclusion", "draw_preview"} <= set(new_schema)
+    assert c.execute("SELECT COUNT(*) FROM draw_exclusion").fetchone()[0] == 0
     c.close()
+
+
+def test_v3_database_upgrades_to_v4(tmp_path):
+    c = v2_database(str(tmp_path / "v3.db"))
+    with db.transaction(c):                       # ... and as the v3 release left it
+        db.MIGRATIONS[3](c)
+        c.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+    c.execute("INSERT INTO draw_exclusion VALUES (2, 1, 3)")
+    c.execute("INSERT INTO draw_preview (token, edition_id, lookback, pairs, created_at) VALUES ('t', 2, 1, '[]', 0)")
+    draw_rows = dump(c, ("draw_exclusion", "draw_preview"))
+    upgraded(c, "3")
+    assert dump(c, ("draw_exclusion", "draw_preview")) == draw_rows
+    assert c.execute("SELECT COUNT(*) FROM pairing WHERE bought_at IS NULL").fetchone()[0] == 4
+    c.close()
+
+
+def test_fresh_database_has_bought_at(con):
+    assert "bought_at" in {r["name"] for r in con.execute("PRAGMA table_info(pairing)")}
 
 
 def test_v3_tables_hold_what_the_draw_needs(con, seed):
@@ -122,7 +151,7 @@ def test_fresh_database_has_deleted_at(con):
 
 
 def test_pairing_constraints(con, seed):                     # seed: one exchange, edition, people a, b, c
-    ins = "INSERT INTO pairing VALUES (?,?,?)"
+    ins = "INSERT INTO pairing (edition_id, giver_id, recipient_id) VALUES (?,?,?)"
     con.execute(ins, (seed.ed, seed.a, seed.b))
     with pytest.raises(sqlite3.IntegrityError):
         con.execute(ins, (seed.ed, seed.a, seed.c))      # a giver twice
@@ -172,8 +201,8 @@ def test_schema_decisions(con, seed):
     assert "password_salt" not in cols("exchange")
     assert cols("participant")["version"]["dflt_value"] == "1" and cols("wish_item")["version"]["dflt_value"] == "1"
     assert cols("pairing")["recipient_id"]["notnull"] == 0
-    con.execute("INSERT INTO pairing VALUES (?,?,NULL)", (seed.ed, seed.a))           # a draft row
-    con.execute("INSERT INTO pairing VALUES (?,?,NULL)", (seed.ed, seed.b))           # NULLs never collide
+    con.execute("INSERT INTO pairing (edition_id, giver_id, recipient_id) VALUES (?,?,NULL)", (seed.ed, seed.a))           # a draft row
+    con.execute("INSERT INTO pairing (edition_id, giver_id, recipient_id) VALUES (?,?,NULL)", (seed.ed, seed.b))           # NULLs never collide
     with pytest.raises(sqlite3.IntegrityError):
         con.execute("INSERT INTO edition (exchange_id, label, year, created_at) VALUES (?, 'x', 2026, 0)", (seed.ex,))
     with pytest.raises(sqlite3.IntegrityError):

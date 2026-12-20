@@ -581,6 +581,25 @@ def item_restore(slug, item_id):
     return jsonify(ok=True)
 
 
+@app.put("/api/x/<slug>/pairings/<int:giver_id>/bought")
+@exchange_required
+def pairing_bought(slug, giver_id):
+    """{edition_id (default: the current edition), bought: true|false} -> {"bought_at": seconds or null}. Anyone in
+    the exchange may mark any pair; only the time is stored, never the gift."""
+    d = json_body()
+    if not isinstance(d.get("bought"), bool):
+        raise ApiError(400, "bought must be true or false.")
+    lists.person_of(db(), g.exchange["id"], giver_id)
+    if "edition_id" in d:
+        edition_id = _edition_in_body(d)
+    else:
+        current = exchanges.current_edition(db(), g.exchange["id"])
+        if current is None:
+            raise ApiError(404, "No such edition.")
+        edition_id = current["id"]
+    return jsonify(bought_at=pairings.set_bought(db(), edition_id, giver_id, d["bought"]))
+
+
 @app.put("/api/x/<slug>/people/<int:pid>/items/order")
 @exchange_required
 def items_order(slug, pid):

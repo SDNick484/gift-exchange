@@ -2,7 +2,7 @@ import pytest
 
 import pairings
 from common import ApiError
-from conftest import (full_cycle, mk_edition, paired_edition, paired_ready_edition, put_roster, save_pairs,
+from conftest import (full_cycle, mark_bought, mk_edition, paired_edition, paired_ready_edition, put_roster, save_pairs,
                       set_household)
 
 
@@ -196,8 +196,9 @@ def test_visible_rules(admin, con, x):
     save_pairs(admin, e, [(x.sam, x.alex), (x.alex, None)])
     assert pairings.visible(con, e, admin=False) is None
     assert pairings.visible(con, e, admin=True) == [
-        {"giver_id": x.alex, "giver": "Alex", "recipient_id": None, "recipient": None},
-        {"giver_id": x.sam, "giver": "Sam", "recipient_id": x.alex, "recipient": "Alex"}]
+        {"giver_id": x.alex, "giver": "Alex", "recipient_id": None, "recipient": None, "bought_at": None},
+        {"giver_id": x.sam, "giver": "Sam", "recipient_id": x.alex, "recipient": "Alex",
+         "bought_at": None}]
     full_cycle(admin, e, [x.alex, x.sam, x.jordan])
     admin.post(f"/api/admin/editions/{e}/mark-paired", json={})
     assert len(pairings.visible(con, e, admin=False)) == 3
@@ -229,3 +230,117 @@ def test_admin_pairings_routes_are_admin_only_and_guarded(admin, family, x):
     assert family.get(f"/api/admin/editions/{e}/pairings").status_code == 403
     assert family.post(f"/api/admin/editions/{e}/mark-paired", json={}, headers={"X-Exchange": "1", "Origin": "http://localhost"}).status_code == 403
     assert admin.post(f"/api/admin/editions/{e}/unpair", json={}, headers={"Origin": "http://evil.example.com"}).status_code == 403
+
+
+# ---------------------------------------------------------------- bought marks (PUT /api/x/<slug>/pairings/<id>/bought)
+@pytest.fixture
+def bx(admin, fx):
+    """fx with its 2026 edition paired: alex -> sam -> jordan -> alex."""
+    full_cycle(admin, fx.edition, [fx.alex, fx.sam, fx.jordan])
+    assert admin.post(f"/api/admin/editions/{fx.edition}/mark-paired", json={}).status_code == 200
+    return fx
+
+
+def marks(fx):
+    return {g: t for g, t in fx.con.execute("SELECT giver_id, bought_at FROM pairing WHERE edition_id = ?",
+                                            (fx.edition,))}
+
+
+def test_mark_and_unmark(family, bx, clock):
+    t = mark_bought(family, bx, bx.alex)
+    assert t == clock.t
+    home = family.get(f"/api/x/{bx.slug}").get_json()
+    assert {p["giver_id"]: p["bought_at"] for p in home["pairings"]} == {bx.alex: t, bx.sam: None, bx.jordan: None}
+    assert mark_bought(family, bx, bx.alex, bought=False) is None
+    assert marks(bx) == {bx.alex: None, bx.sam: None, bx.jordan: None}
+
+
+def test_marking_twice_keeps_the_first_time(family, bx, clock):
+    t = mark_bought(family, bx, bx.alex)
+    clock.advance(60)
+    assert mark_bought(family, bx, bx.alex) == t            # a second phone a minute later: same mark
+
+
+def test_edition_defaults_to_the_current_one(family, bx, clock):
+    r = family.put(f"/api/x/{bx.slug}/pairings/{bx.sam}/bought", json={"bought": True})
+    assert r.status_code == 200 and marks(bx)[bx.sam] == clock.t
+
+
+@pytest.mark.parametrize("body", [{}, {"bought": 1}, {"bought": 0}, {"bought": "true"}, {"bought": None}])
+def test_bought_must_be_a_boolean(family, bx, body):
+    r = family.put(f"/api/x/{bx.slug}/pairings/{bx.alex}/bought", json={"edition_id": bx.edition, **body})
+    assert r.status_code == 400 and r.get_json()["error"] == "bought must be true or false."
+    assert marks(bx)[bx.alex] is None
+
+
+def test_open_year_is_409(family, admin, bx):
+    assert admin.post(f"/api/admin/editions/{bx.edition}/unpair", json={}).status_code == 200
+    r = mark_bought(family, bx, bx.alex, raw=True)
+    assert r.status_code == 409 and r.get_json()["error"] == "Names not drawn yet."
+    assert marks(bx)[bx.alex] is None
+
+
+def test_closed_year_is_423(family, admin, bx):
+    mark_bought(family, bx, bx.alex)
+    assert admin.patch(f"/api/admin/editions/{bx.edition}", json={"status": "closed"}).status_code == 200
+    for bought in (True, False):
+        r = mark_bought(family, bx, bx.sam if bought else bx.alex, bought=bought, raw=True)
+        assert r.status_code == 423 and r.get_json()["error"] == "This year is closed."
+    assert marks(bx)[bx.alex] is not None and marks(bx)[bx.sam] is None
+    home = family.get(f"/api/x/{bx.slug}?edition={bx.edition}").get_json()      # the present still shows
+    assert [p["bought_at"] is not None for p in home["pairings"]] == [True, False, False]
+
+
+def test_unknown_giver_or_no_row_is_404(family, admin, bx, other):
+    riley = bx.con.execute("INSERT INTO person (exchange_id, name) VALUES (?, 'Riley')", (bx.id,)).lastrowid
+    r = mark_bought(family, bx, other.alex, raw=True)                           # another exchange's person
+    assert r.status_code == 404
+    r = mark_bought(family, bx, riley, raw=True)                                # ours, but not in this year's draw
+    assert r.status_code == 404 and r.get_json()["error"] == "No such pairing."
+    assert mark_bought(family, bx, 999999, raw=True).status_code == 404
+    assert bx.con.execute("SELECT COUNT(*) FROM pairing WHERE bought_at IS NOT NULL").fetchone()[0] == 0
+
+
+def test_edition_of_another_exchange_is_404(family, bx, other):
+    r = mark_bought(family, bx, bx.alex, edition=other.edition, raw=True)
+    assert r.status_code == 404 and marks(bx)[bx.alex] is None
+    r = family.put(f"/api/x/{bx.slug}/pairings/{bx.alex}/bought", json={"edition_id": "x", "bought": True})
+    assert r.status_code == 400
+
+
+def test_another_exchanges_pair_cannot_be_marked_through_this_slug(family, admin, bx, other, con):
+    con.execute("INSERT INTO pairing (edition_id, giver_id, recipient_id) VALUES (?, ?, ?)",
+                (other.edition, other.alex, other.alex))
+    con.execute("UPDATE edition SET status = 'paired' WHERE id = ?", (other.edition,))
+    r = family.put(f"/api/x/{bx.slug}/pairings/{other.alex}/bought", json={"edition_id": other.edition, "bought": True})
+    assert r.status_code == 404
+    assert con.execute("SELECT bought_at FROM pairing WHERE edition_id = ?", (other.edition,)).fetchone()[0] is None
+
+
+def test_bought_needs_the_password(client, bx):
+    stranger = client.application.test_client()             # never typed the password
+    r = stranger.put(f"/api/x/{bx.slug}/pairings/{bx.alex}/bought", json={"edition_id": bx.edition, "bought": True},
+                     headers={"X-Exchange": "1", "Origin": "http://localhost"})
+    assert r.status_code == 403 and marks(bx)[bx.alex] is None
+
+
+def test_resaved_draft_clears_marks(family, admin, bx):
+    mark_bought(family, bx, bx.alex)
+    assert admin.post(f"/api/admin/editions/{bx.edition}/unpair", json={}).status_code == 200
+    full_cycle(admin, bx.edition, [bx.alex, bx.jordan, bx.sam])                 # Alex now has someone else
+    assert admin.post(f"/api/admin/editions/{bx.edition}/mark-paired", json={}).status_code == 200
+    assert marks(bx) == {bx.alex: None, bx.sam: None, bx.jordan: None}
+
+
+def test_unpair_and_mark_paired_keeps_marks(family, admin, bx):
+    t = mark_bought(family, bx, bx.alex)
+    assert admin.post(f"/api/admin/editions/{bx.edition}/unpair", json={}).status_code == 200
+    assert family.get(f"/api/x/{bx.slug}").get_json()["pairings"] is None
+    assert admin.post(f"/api/admin/editions/{bx.edition}/mark-paired", json={}).status_code == 200
+    assert marks(bx)[bx.alex] == t
+
+
+def test_admin_overview_carries_bought_at(admin, family, bx):
+    t = mark_bought(family, bx, bx.sam)
+    pairs = admin.get(f"/api/admin/editions/{bx.edition}/pairings").get_json()["pairs"]
+    assert {p["giver_id"]: p["bought_at"] for p in pairs} == {bx.alex: None, bx.sam: t, bx.jordan: None}
