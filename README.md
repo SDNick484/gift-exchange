@@ -12,7 +12,7 @@ python -m venv .venv && . .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ruff check
-shellcheck -s sh installer/setup-head.sh installer/build.sh ops/exchange-backup
+shellcheck -s sh installer/setup-head.sh installer/build.sh deploy/build.sh ops/exchange-backup
 python3 app.py        # http://127.0.0.1:8770/healthz
 ```
 
@@ -46,6 +46,23 @@ tail -n 40 /var/log/exchange.log
 ```
 
 `sh setup-exchange.sh --uninstall` removes the app and service and keeps data, config and backups.
+
+### Continuous deploys with ha-deploy
+
+The repo also meets the release-mode contract of [ha-deploy](https://github.com/SDNick484/ha-deploy): `deploy/app.toml`
+is the manifest, `deploy/build.sh` builds a release, `deploy/exchange.initd` is the service script (the installer
+installs the same file), and `/healthz` reports the deployed commit. On a host that runs ha-deploy, add a registry
+line for the app and run `ha-deploy adopt exchange` once over the plain install; after that every green merge to
+`main` is deployed, with a snapshot of `/var/lib/exchange` first and a rollback if the new release does not come up.
+The code then lives in `/opt/exchange/releases/<sha>`, with `/opt/exchange/current` pointing at the running one, so
+`manage.py` is `/opt/exchange/current/manage.py`. The installer stays safe to run on such a host: it sees
+`/opt/exchange/current` and only adds missing settings and the backup job.
+
+The CI `release` job (`deploy/rehearse.sh`) runs a real install, adopt, deploy and rollback in an Alpine container:
+
+```
+docker run --rm -v "$PWD":/src:ro alpine:3.24 sh /src/deploy/rehearse.sh   # tests HEAD, not uncommitted changes
+```
 
 ### Admin password
 

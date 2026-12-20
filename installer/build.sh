@@ -4,6 +4,7 @@
 # Household defaults come from deploy/deploy.env (git-ignored; see deploy/deploy.env.example). Without it nothing
 # is baked in. DEPLOY_ENV=<file> reads another file.
 # Every top-level *.py ships, found by glob, so a new module needs no edit here. static/ ships when it exists.
+# deploy/build.sh builds the same files as a release for ha-deploy; tests/test_release.py compares the two.
 set -eu
 cd "$(dirname "$0")/.."
 ENV_FILE=${DEPLOY_ENV:-deploy/deploy.env}
@@ -18,6 +19,18 @@ done
 [ -d static ] && cp -r static "$STAGE/exchange/static"
 [ -f ops/exchange-backup ] || { echo "ops/exchange-backup is missing."; exit 1; }
 mkdir -p "$STAGE/exchange/ops" && cp ops/exchange-backup "$STAGE/exchange/ops/"
+# The init script the installer installs: the same file ha-deploy's release mode uses.
+[ -f deploy/exchange.initd ] || { echo "deploy/exchange.initd is missing."; exit 1; }
+mkdir -p "$STAGE/exchange/deploy" && cp deploy/exchange.initd "$STAGE/exchange/deploy/"
+
+# COMMIT is what /healthz reports: the commit, then owner/name, the same two lines ha-deploy writes into a release.
+# Only from a clean git checkout: anything else is not the code of a commit, and /healthz then reports null.
+if SHA=$(git rev-parse HEAD 2>/dev/null) && [ -z "$(git status --porcelain 2>/dev/null)" ]; then
+  REPO=$(git remote get-url origin 2>/dev/null | sed -e 's/\.git$//' -e 's#^.*[:/]\([^/]*/[^/]*\)$#\1#') || REPO=
+  printf '%s\n%s\n' "$SHA" "$REPO" > "$STAGE/exchange/COMMIT"
+else
+  echo "note: not a clean git checkout, so the payload has no COMMIT and /healthz will report a null commit." >&2
+fi
 
 # Clean cache directories portably (avoid find -exec + which BusyBox find can reject)
 find "$STAGE" \( -name __pycache__ -o -name .pytest_cache \) -exec rm -rf {} \; 2>/dev/null || true

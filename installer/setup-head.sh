@@ -3,6 +3,8 @@
 # tarball after the __PAYLOAD_BELOW__ line at the end of this file.
 # Re-runnable: replaces /opt/exchange, keeps /var/lib/exchange and /etc/conf.d/exchange, and only adds settings
 # that are missing from the config.
+# On a host where ha-deploy's release mode deploys the app (/opt/exchange/current exists) it leaves the app, the
+# init script and the running service alone, and only adds missing settings and the backup job.
 #
 #   sh setup-exchange.sh                         install / upgrade
 #   EXCHANGE_PORT=8771 sh setup-exchange.sh      first install on another port
@@ -42,6 +44,12 @@ if [ -n "$UNINSTALL" ]; then
   exit 0
 fi
 
+# Under ha-deploy's release mode (deploy/app.toml) the code is /opt/exchange/releases/<sha>, with
+# /opt/exchange/current pointing at the running one. This installer then leaves /opt/exchange, the init script and
+# the running service alone.
+RELEASE=0
+if [ -e "$APP_DIR/current" ] || [ -L "$APP_DIR/current" ]; then RELEASE=1; fi
+
 conf_val() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | head -n1 | tr -d "\"'"; }
 
 # An existing install keeps its port.
@@ -53,9 +61,11 @@ echo "==> Installing packages"
 # sqlite is the sqlite3 command the nightly backup uses; the app itself needs only py3-flask and py3-gunicorn.
 apk add --no-cache py3-flask py3-gunicorn sqlite >/dev/null
 
-rc-service "$NAME" stop >/dev/null 2>&1 || true
-if netstat -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$PORT\$"; then
-  echo "Port $PORT is already in use by something else. Re-run with EXCHANGE_PORT=<free port>."; exit 1
+if [ "$RELEASE" = 0 ]; then
+  rc-service "$NAME" stop >/dev/null 2>&1 || true
+  if netstat -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$PORT\$"; then
+    echo "Port $PORT is already in use by something else. Re-run with EXCHANGE_PORT=<free port>."; exit 1
+  fi
 fi
 
 echo "==> Creating user and folders"
@@ -65,13 +75,24 @@ id "$SVC_USER" >/dev/null 2>&1 || adduser -S -D -H -h "$DATA_DIR" -s /sbin/nolog
 mkdir -p "$DATA_DIR" "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 
-echo "==> Unpacking app to $APP_DIR"
 TMP=$(mktemp -d /tmp/exchange-tmp.XXXXXX 2>/dev/null || mktemp -d)
 sed -n '/^__PAYLOAD_BELOW__$/,$p' "$0" | tail -n +2 | base64 -d | ( cd "$TMP" && tar -xzf - )
-rm -rf "$APP_DIR.new" && mv "$TMP/exchange" "$APP_DIR.new"
-rm -rf "$APP_DIR.old"; [ -d "$APP_DIR" ] && mv "$APP_DIR" "$APP_DIR.old"
-mv "$APP_DIR.new" "$APP_DIR"; rm -rf "$APP_DIR.old" "$TMP"
-chown -R root:root "$APP_DIR"
+echo "==> Installing the nightly backup"
+mkdir -p /etc/periodic/daily
+install -m 755 "$TMP/exchange/ops/exchange-backup" "$BACKUP_JOB"
+if [ "$RELEASE" = 1 ]; then
+  echo "==> $APP_DIR/current exists: the app is deployed by ha-deploy, so $APP_DIR is left as it is"
+  APP=$APP_DIR/current
+else
+  echo "==> Unpacking app to $APP_DIR"
+  rm -rf "$APP_DIR.new" && mv "$TMP/exchange" "$APP_DIR.new"
+  rm -rf "$APP_DIR.old"; [ -d "$APP_DIR" ] && mv "$APP_DIR" "$APP_DIR.old"
+  mv "$APP_DIR.new" "$APP_DIR"; rm -rf "$APP_DIR.old"
+  chown -R root:root "$APP_DIR"
+  chmod 755 "$APP_DIR"
+  APP=$APP_DIR
+fi
+rm -rf "$TMP"
 # The app creates $DATA_DIR/secret.key (mode 0600, this user) on its first start. The installer never makes or
 # prints a secret: SECRET_KEY stays unset below.
 chown -R "$SVC_USER:$SVC_USER" "$DATA_DIR"
@@ -93,39 +114,19 @@ add_setting "$CONF" ADMIN_PASSWORD_HASH "${ADMIN_PASSWORD_HASH:-}" "Admin passwo
 chmod 600 "$CONF"; chown root:root "$CONF"
 
 # ---------------------------------------------------------------- service
-cat > "$INITD" <<'EOF2'
-#!/sbin/openrc-run
-name="exchange"
-description="Gift Exchange (Flask + gunicorn, loopback only)"
-supervisor="supervise-daemon"
-respawn_delay=5
-respawn_max=10
-respawn_period=600
-command="/usr/bin/gunicorn"
-command_user="exchange"
-output_log="/var/log/exchange.log"
-error_log="/var/log/exchange.log"
+# The init script is deploy/exchange.initd, the same file ha-deploy's release mode installs. It runs the app from
+# /opt/exchange/current when that exists and from /opt/exchange otherwise.
+[ "$RELEASE" = 1 ] || install -m 755 "$APP_DIR/deploy/exchange.initd" "$INITD"
 
-depend() { need net; after firewall; }
-
-start_pre() {
-  : ${EXCHANGE_PORT:=8770}
-  command_args="--preload --workers 2 --threads 4 --timeout 60 --bind 127.0.0.1:${EXCHANGE_PORT} --chdir /opt/exchange --error-logfile /var/log/exchange.log app:app"
-  export HOME=/var/lib/exchange DATA_DIR=/var/lib/exchange
-  export EXCHANGE_PORT APP_NAME ADMIN_PASSWORD_HASH
-  checkpath -f -o exchange:exchange -m 0640 /var/log/exchange.log
-}
-EOF2
-chmod 755 "$INITD"
-
-echo "==> Installing the nightly backup"
-mkdir -p /etc/periodic/daily
-install -m 755 "$APP_DIR/ops/exchange-backup" "$BACKUP_JOB"
 rc-update add crond default >/dev/null 2>&1 || true
 rc-service crond start >/dev/null 2>&1 || true
 
 rc-update add "$NAME" default >/dev/null 2>&1 || true
-rc-service "$NAME" start >/dev/null 2>&1 || true
+if [ "$RELEASE" = 1 ]; then
+  echo "==> Not restarting: the service keeps running the release ha-deploy put in $APP_DIR/current"
+else
+  rc-service "$NAME" start >/dev/null 2>&1 || true
+fi
 
 echo "==> Waiting for the app"
 i=0
@@ -142,10 +143,11 @@ echo "==> Taking a first backup"
 "$BACKUP_JOB" || echo "    (backup reported a problem; see /var/log/$NAME-backup.log)"
 
 echo
+[ "$RELEASE" = 1 ] && echo "Gift Exchange is deployed by ha-deploy ($APP_DIR/current -> $(readlink "$APP_DIR/current")): this run only added missing settings and the backup job. Upgrades come from merges to main."
 echo "Gift Exchange is running on 127.0.0.1:$PORT (loopback only)."
 [ -n "${ADDED:-}" ] && echo "Settings added to $CONF:$ADDED"
 if [ -z "$(conf_val ADMIN_PASSWORD_HASH)" ]; then
-  echo "No admin password yet: echo 'a-password' | python3 $APP_DIR/manage.py hash-password"
+  echo "No admin password yet: echo 'a-password' | python3 $APP/manage.py hash-password"
   echo "then put the result in $CONF (vim $CONF) as ADMIN_PASSWORD_HASH='...' and run: rc-service $NAME restart"
 fi
 echo "Point the Cloudflare Tunnel at http://127.0.0.1:$PORT (cloudflared in this container). No Access application."

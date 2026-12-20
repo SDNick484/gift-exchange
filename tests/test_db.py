@@ -162,7 +162,7 @@ def test_pairing_constraints(con, seed):                     # seed: one exchang
 
 def test_healthz_is_open_and_bare(client):
     r = client.get("/healthz")
-    assert r.status_code == 200 and r.get_json() == {"ok": True}
+    assert r.status_code == 200 and r.get_json() == {"ok": True, "status": "ok", "commit": None}
 
 
 def test_secret_key_file_is_0600(tmp_path, monkeypatch):
