@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { cleanMe, meCookie, parseMe } from "../static/js/whoami.js";
 import {
   freshValues, lastText, lastUpdate, mergeFresh, ownerOf, profileBody, renderBasicsView, renderConflict, renderDetailsView,
-  renderItemView, renderReloaded, renderWhose, savedRows, stamps, UNDO_MS, renderUndo,
+  renderBoughtSlot, renderItemView, renderReloaded, renderWhose, savedRows, stamps, UNDO_MS, renderUndo,
 } from "../static/js/person.js";
 import { choicesFor, chosenOf, drawBlocked, pairsBody, renderChecks, renderDrawLink, rosterOf } from "../static/js/admin-pairings.js";
 import {
@@ -463,4 +463,16 @@ test("home: a closed year keeps the present but has no buttons and no note", () 
   const html = renderHome(boughtHome("closed"), SAM, null);
   assert.ok(html.includes("🎁 Bought"));
   assert.ok(!html.includes(`data-act="bought"`) && !html.includes(`data-act="unbought"`) && !html.includes("Good news"));
+});
+
+test("person page: Mark bought only on the page of the person you're getting", () => {
+  const [bought, not] = BOUGHT_PAIRS;
+  const getting = { kind: "getting", name: "Alex", mine: 2 };
+  assert.ok(renderBoughtSlot(getting, not, false).includes(`data-act="bought"`));
+  assert.ok(renderBoughtSlot(getting, bought, false).includes(`data-act="unbought"`));
+  assert.ok(renderBoughtSlot(getting, bought, true).includes("🎁 Bought") && !renderBoughtSlot(getting, bought, true).includes("<button"));
+  assert.equal(renderBoughtSlot(getting, not, true), "");
+  assert.equal(renderBoughtSlot(getting, null, false), "");
+  assert.equal(renderBoughtSlot({ kind: "you", name: "Sam", mine: null }, not, false), "");
+  assert.equal(renderBoughtSlot({ kind: "other", name: "Alex", mine: 2 }, not, false), "");
 });

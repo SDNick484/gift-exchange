@@ -12,7 +12,7 @@
 // so saving theirs never quietly puts back someone else's older text.
 import { get, send } from "./api.js";
 import { applyAccent, dayLabel, esc, fromHtml, isStale, monthLabel, nowSec, renderError, renderLink, toast } from "./core.js";
-import { homePath, personHash, renderWho, youreGetting } from "./home.js";
+import { boughtPath, homePath, personHash, renderBought, renderWho, youreGetting } from "./home.js";
 import { me, showPicker } from "./whoami.js";
 
 const q = s => encodeURIComponent(s);
@@ -120,6 +120,14 @@ const WHOSE_NOTE = {
 };
 export const renderWhose = (owner, myHash) => `
   <p class="whose ${esc(owner.kind)}">${esc(WHOSE_NOTE[owner.kind](owner))}${renderOwnLink(myHash)}</p>`;
+
+// Mark bought / Undo for the gift you are giving: only on the page of the person you're getting (home has it for
+// every pair). readOnly: the year is closed, so a bought gift shows its present and nothing can be tapped.
+const renderBoughtLine = (pair, readOnly) => `
+  <p class="pair-act">${renderBought(pair, readOnly)}</p><div class="pair-msg" data-slot="bought-msg"></div>`;
+export const renderBoughtSlot = (owner, pair, readOnly) => (owner.kind === "getting" && pair && renderBought(pair, readOnly)
+  ? renderBoughtLine(pair, readOnly)
+  : "");
 
 // the basics
 const staleNow = f => isStale(f.updated_at, nowSec());
@@ -240,7 +248,8 @@ const renderClosedNote = readOnly => (readOnly ? `<p class="msg warn">This year 
 export const renderPage = (home, page, who, backHash, readOnly, owner, myHash) => `
   <a class="back" href="${esc(backHash)}">← Back to ${esc(home.exchange.name)}</a>
   <section class="card head"><h1>${esc(page.person.name)}</h1>
-    <p class="muted">${esc(home.exchange.name)} · ${esc(home.edition.label)}</p>${renderWhose(owner, myHash)}${renderClosedNote(readOnly)}</section>
+    <p class="muted">${esc(home.exchange.name)} · ${esc(home.edition.label)}</p>${renderWhose(owner, myHash)}
+    <div data-slot="bought"></div>${renderClosedNote(readOnly)}</section>
   ${renderWho(who)}
   <section class="card" data-unit="basics"></section>
   <section class="card" data-unit="details"></section>
@@ -317,11 +326,37 @@ export async function render(ctx) {
   }
   drawAll();
 
+  // ---- the gift you're giving: Mark bought / Undo. Only this slot is redrawn.
+  const boughtSlot = view.querySelector("[data-slot=bought]");
+  const myPair = () => youreGetting(home.pairings, me(slug));
+  function drawBought() {
+    boughtSlot.innerHTML = renderBoughtSlot(owner, myPair(), home.edition?.status !== "paired");
+  }
+  drawBought();
+  boughtSlot.addEventListener("click", async e => {
+    const btn = e.target.closest("[data-act=bought], [data-act=unbought]");
+    const pair = btn && myPair();
+    if (!pair) return;
+    btn.disabled = true;
+    try {
+      const saved = await send("PUT", boughtPath(slug, pair.giver_id), { edition_id: page.edition_id, bought: btn.dataset.act === "bought" });
+      pair.bought_at = saved.bought_at;
+      if (!ctx.alive()) return;
+      drawBought();
+      boughtSlot.querySelector("button")?.focus();
+    } catch (err) {
+      btn.disabled = false;
+      const slot = boughtSlot.querySelector("[data-slot=bought-msg]");
+      if (slot) slot.innerHTML = renderError(err?.error ?? "Something went wrong. Try again.");
+    }
+  });
+
   // ---- who is saving
   function drawWho() {
     view.querySelector(".who")?.replaceWith(fromHtml(renderWho, me(slug)));
     owner = ownerOf(page.person, me(slug), home.pairings, home.people);
     view.querySelector(".whose")?.replaceWith(fromHtml(renderWhose, owner, myHash()));
+    drawBought();
     view.querySelector("[data-unit=ideas] > h2").textContent = `${whose(owner, true)} gift ideas`;
     drawBasics();
     drawDetails();
