@@ -12,7 +12,7 @@ python -m pytest -q
 node --test tests/*.test.mjs                        # tests/frontend.test.mjs: the DOM-free helpers in static/js/
 for f in static/js/*.js; do node --check "$f"; done
 ruff check
-shellcheck -s sh installer/setup-head.sh installer/build.sh ops/exchange-backup
+shellcheck -s sh installer/setup-head.sh installer/build.sh deploy/build.sh ops/exchange-backup
 sh installer/build.sh                               # writes dist/setup-exchange.sh (git-ignored)
 python3 app.py                                      # dev server on 127.0.0.1:8770
 echo 'a-password' | python3 manage.py hash-password # scrypt hash for ADMIN_PASSWORD_HASH (no DATA_DIR touched)
@@ -74,8 +74,11 @@ static/js/        hash-routed ES modules, no build step: main.js (router, header
 tests/            conftest.py + one test file per module; test_frontend.py (shell, CSP and escaping scans over static/),
                   frontend.test.mjs (node --test)
 installer/        setup-head.sh (the installer's text, with a __DEPLOY_DEFAULTS__ marker), build.sh (head + base64 tarball of
-                  every top-level *.py, static/ and ops/exchange-backup -> dist/setup-exchange.sh)
-deploy/           deploy.env.example (deploy.env is git-ignored; only APP_NAME and EXCHANGE_PORT are baked in)
+                  every top-level *.py, static/, ops/exchange-backup, deploy/exchange.initd and, from a clean checkout,
+                  COMMIT -> dist/setup-exchange.sh)
+deploy/           deploy.env.example (deploy.env is git-ignored; only APP_NAME and EXCHANGE_PORT are baked in);
+                  ha-deploy release mode: app.toml (manifest), build.sh (a release: *.py, static/, ops/), exchange.initd
+                  (the one service script, also installed by the installer), rehearse.sh (the CI `release` job)
 ops/              exchange-backup (nightly `sqlite3 .backup`, 0600 in /var/backups/exchange, keeps 14 days)
 .env.example      development settings
 ```
@@ -247,3 +250,11 @@ Later modules are listed so the layout is known; add each to this file when it l
   `settings.py` needs `.env.example` and an `add_setting` line (`tests/test_installer_static.py` checks both). Never bake
   `ADMIN_PASSWORD_HASH` or set `SECRET_KEY`: the app makes `secret.key` itself. apk packages: `py3-flask py3-gunicorn`
   plus `sqlite` (the backup's `sqlite3` command only).
+- Release mode (`deploy/`): ha-deploy (SDNick484/ha-deploy, docs/contract.md) deploys every green merge to `main` from
+  `deploy/app.toml`. The code is then `/opt/exchange/releases/<sha>` with `/opt/exchange/current` pointing at the running
+  one; `deploy/exchange.initd` picks `current` when it exists, and the installer, seeing `current`, leaves the app, the
+  init script and the running service alone. `/healthz` answers `{"ok", "status", "commit"}`: `commit` is the first line
+  of `COMMIT` beside `app.py`, read per request. Keep in step (`tests/test_release.py`): `apk_packages` with the
+  installer's `apk add`, and what `deploy/build.sh` ships with the installer's payload. A file a release runs must not be
+  in `ignore_paths`. An installer, init script or manifest change is rehearsed by `deploy/rehearse.sh` (needs Docker; it
+  tests HEAD).

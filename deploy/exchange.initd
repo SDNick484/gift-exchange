@@ -1,0 +1,31 @@
+#!/sbin/openrc-run
+# OpenRC service for Gift Exchange. Installed as /etc/init.d/exchange by the installer (installer/setup-head.sh)
+# and by ha-deploy's release mode (deploy/app.toml). Every setting comes from /etc/conf.d/exchange, which OpenRC
+# loads before this file: nothing about a household belongs here.
+name="exchange"
+description="Gift Exchange (Flask + gunicorn, loopback only)"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=10
+respawn_period=600
+command="/usr/bin/gunicorn"
+command_user="exchange"
+output_log="/var/log/exchange.log"
+error_log="/var/log/exchange.log"
+
+depend() { need net; after firewall; }
+
+start_pre() {
+  : ${EXCHANGE_PORT:=8770}
+  # Under ha-deploy's release mode the code is the release that /opt/exchange/current points at; after a plain
+  # install it is in /opt/exchange itself.
+  if [ -e /opt/exchange/current ]; then
+    exchange_dir=/opt/exchange/current
+  else
+    exchange_dir=/opt/exchange
+  fi
+  command_args="--preload --workers 2 --threads 4 --timeout 60 --bind 127.0.0.1:${EXCHANGE_PORT} --chdir ${exchange_dir} --error-logfile /var/log/exchange.log app:app"
+  export HOME=/var/lib/exchange DATA_DIR=/var/lib/exchange
+  export EXCHANGE_PORT APP_NAME ADMIN_PASSWORD_HASH
+  checkpath -f -o exchange:exchange -m 0640 /var/log/exchange.log
+}
