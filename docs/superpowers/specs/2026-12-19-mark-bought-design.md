@@ -48,7 +48,9 @@ v1 `SCHEMA` text is not edited. `tests/test_db.py` upgrades a populated v3 datab
     `lists.edition_of` and `person_of`).
   - Edition `open`: 409 `Names not drawn yet.` (the family never sees or touches a draft).
   - Edition `closed`: 423 `This year is closed.`
-- `pairings.save_draft_in_transaction` already deletes and re-inserts rows, so marks reset on a re-pair. Unpair keeps
+- `pairings.save_draft_in_transaction` deletes and re-inserts rows; it carries `bought_at` over where the giver keeps
+  the same recipient and drops it where the recipient changed. (Amended after review: the admin screen saves the
+  draft before every Mark paired, so a plain reset would wipe every mark on Unpair then Mark paired.) Unpair keeps
   rows and therefore marks; they are simply not visible while the year is open.
 
 ### Frontend

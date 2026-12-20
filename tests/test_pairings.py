@@ -344,3 +344,23 @@ def test_admin_overview_carries_bought_at(admin, family, bx):
     t = mark_bought(family, bx, bx.sam)
     pairs = admin.get(f"/api/admin/editions/{bx.edition}/pairings").get_json()["pairs"]
     assert {p["giver_id"]: p["bought_at"] for p in pairs} == {bx.alex: None, bx.sam: t, bx.jordan: None}
+
+
+def test_resaving_the_same_pairs_keeps_marks(family, admin, bx):
+    """The admin screen's Mark paired saves the draft first, so Unpair then Mark paired re-inserts every row."""
+    t = mark_bought(family, bx, bx.alex)
+    assert admin.post(f"/api/admin/editions/{bx.edition}/unpair", json={}).status_code == 200
+    full_cycle(admin, bx.edition, [bx.alex, bx.sam, bx.jordan])                 # the same pairs again
+    assert admin.post(f"/api/admin/editions/{bx.edition}/mark-paired", json={}).status_code == 200
+    assert marks(bx) == {bx.alex: t, bx.sam: None, bx.jordan: None}
+
+
+def test_resave_keeps_a_mark_only_where_the_recipient_is_unchanged(family, admin, bx):
+    riley = bx.con.execute("INSERT INTO person (exchange_id, name) VALUES (?, 'Riley')", (bx.id,)).lastrowid
+    t = mark_bought(family, bx, bx.alex)                                        # alex -> sam
+    mark_bought(family, bx, bx.sam)                                             # sam -> jordan
+    assert admin.post(f"/api/admin/editions/{bx.edition}/unpair", json={}).status_code == 200
+    assert admin.put(f"/api/admin/editions/{bx.edition}/roster",
+                     json={"person_ids": [bx.alex, bx.sam, bx.jordan, riley]}).status_code == 200
+    save_pairs(admin, bx.edition, [(bx.alex, bx.sam), (bx.sam, riley), (riley, bx.jordan), (bx.jordan, bx.alex)])
+    assert marks(bx) == {bx.alex: t, bx.sam: None, riley: None, bx.jordan: None}   # Sam's gift was for Jordan

@@ -120,11 +120,15 @@ const renderMine = (mine, slug, editionId) => (mine ? `
   </section>` : "");
 
 // readOnly: the year can't change (closed), so the present shows but there is nothing to tap.
-const renderUndo = readOnly => (readOnly ? "" : ` <button class="linkish" type="button" data-act="unbought">Undo</button>`);
-const renderMark = readOnly => (readOnly ? "" : `<button class="btn" type="button" data-act="bought">Mark bought</button>`);
+// A list has one button per pair, so each says whose gift it is for a screen reader.
+const giftOf = pair => `${pair.giver}'s gift for ${pair.recipient}`;
+const markLabel = pair => `Mark ${giftOf(pair)} bought`;
+const undoLabel = pair => `Undo: ${giftOf(pair)} is not bought yet`;
+const renderUndo = (pair, readOnly) => (readOnly ? "" : ` <button class="linkish" type="button" data-act="unbought" aria-label="${esc(undoLabel(pair))}">Undo</button>`);
+const renderMark = (pair, readOnly) => (readOnly ? "" : `<button class="btn" type="button" data-act="bought" aria-label="${esc(markLabel(pair))}">Mark bought</button>`);
 export const renderBought = (pair, readOnly) => (isBought(pair)
-  ? `<span class="bought">🎁 Bought</span>${renderUndo(readOnly)}`
-  : renderMark(readOnly));
+  ? `<span class="bought" role="status">🎁 Bought</span>${renderUndo(pair, readOnly)}`
+  : renderMark(pair, readOnly));
 
 const renderPairControl = (p, readOnly) => (p.recipient_id == null ? "" : `<span class="pair-act">${renderBought(p, readOnly)}</span>`);
 const renderPairBody = (p, readOnly) => `

@@ -476,3 +476,12 @@ test("person page: Mark bought only on the page of the person you're getting", (
   assert.equal(renderBoughtSlot({ kind: "you", name: "Sam", mine: null }, not, false), "");
   assert.equal(renderBoughtSlot({ kind: "other", name: "Alex", mine: 2 }, not, false), "");
 });
+
+test("renderBought: each button says whose gift it is, and the mark is announced", () => {
+  const [bought, not] = BOUGHT_PAIRS;
+  assert.ok(renderBought(not, false).includes(`aria-label="Mark Sam&#39;s gift for Alex bought"`));
+  assert.ok(renderBought(bought, false).includes(`aria-label="Undo: Alex&#39;s gift for Sam is not bought yet"`));
+  assert.ok(renderBought(bought, true).includes(`role="status"`));
+  const odd = { giver_id: 9, giver: `<b>"x"`, recipient_id: 1, recipient: "Alex", bought_at: null };
+  assert.ok(!renderBought(odd, false).includes("<b>"));
+});

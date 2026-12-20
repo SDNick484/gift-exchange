@@ -98,7 +98,7 @@ Later modules are listed so the layout is known; add each to this file when it l
   primary key on all three (one row per unordered pair, read both ways; every reference `ON DELETE CASCADE`), and
   `draw_preview (token PRIMARY KEY, edition_id ON DELETE CASCADE, lookback, pairs /* JSON [[giver, recipient], ...] */,
   created_at)`. `tests/test_db.py` upgrades a populated v2 database (every old row and table definition unchanged, a
-  second migrate a no-op) and a v1 database straight to v3.
+  second migrate a no-op) and a v1 database straight to the current version.
 - Schema v4 (`db._to_v4`): `pairing.bought_at INTEGER` (nullable, epoch seconds), added with `ALTER TABLE ... ADD
   COLUMN`: when the pair's gift was marked bought. Only the time is stored, never the gift or who marked it. Tests
   that insert into `pairing` name their columns. `tests/test_db.py` upgrades populated v2 and v3 databases through
@@ -154,7 +154,8 @@ Later modules are listed so the layout is known; add each to this file when it l
     `pairings.set_bought`: marking twice keeps the first time (no version, no 409 for a race); 400 `bought must be
     true or false.` (a real boolean, not `1`); 404 for a giver or edition outside the exchange and `No such pairing.`
     for a giver with no row; 409 `Names not drawn yet.` in an open year; 423 `This year is closed.`. `visible()`
-    carries `bought_at` on every pair. A re-saved draft replaces the rows, so it clears the marks; Unpair keeps them.
+    carries `bought_at` on every pair. A re-saved draft keeps a mark only where the giver still has the same recipient
+    (`save_draft_in_transaction`; the admin screen saves the draft before every Mark paired); Unpair keeps them.
 - Draw (`draw.py`; admin routes `POST /api/admin/editions/<id>/draw` `{lookback: 1..3 = 1, single_loop: bool = false}`,
   `POST .../draw/publish` `{token}`, `GET/PUT .../exclusions` `{pairs: [[a, b], ...]}`, all `@admin_required`):
   - Forbidden (`forbidden_pairs(con, edition_id, lookback)`, directed, roster members only): same household label
@@ -222,7 +223,7 @@ Later modules are listed so the layout is known; add each to this file when it l
     roster. It is worked out again when the picker changes who you are. Home shows a "Your list" card for that person.
   - Bought marks (`home.js`, reused by `person.js`): each "Who has whom" row is `li[data-giver]` with
     `renderBought(pair, readOnly)`: "🎁 Bought" plus Undo, or Mark bought; `readOnly` (any status but `paired`) shows
-    the present only. A tap redraws only that row. The recipient (the `gx_me_<slug>` person) gets "Good news: your
+    the present only. Each button's `aria-label` names the pair. A tap redraws only that row. The recipient (the `gx_me_<slug>` person) gets "Good news: your
     gift has been bought." once per phone: OK stores the pair's `bought_at` in `localStorage` under
     `gx_seen_bought_<slug>_<edition id>` (`readSeen`/`writeSeen` swallow a missing or refusing store), so a gift
     unmarked and marked again is news again; never in a closed year. The person page has the same control in

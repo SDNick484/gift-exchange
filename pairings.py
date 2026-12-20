@@ -72,9 +72,14 @@ def save_draft_in_transaction(con, edition_id: int, pairs: list[tuple[int, int |
         if giver in seen:
             raise ApiError(400, f"{roster[giver]} is listed twice as a giver.")
         seen.add(giver)
+    # A bought mark belongs to a giver and their recipient: it survives a re-save of the same pair (the admin screen
+    # saves the draft before every Mark paired) and goes when the giver's recipient changes.
+    bought = {(g, r): t for g, r, t in con.execute(
+        "SELECT giver_id, recipient_id, bought_at FROM pairing WHERE edition_id = ? AND recipient_id IS NOT NULL",
+        (edition_id,))}
     con.execute("DELETE FROM pairing WHERE edition_id = ?", (edition_id,))
-    con.executemany("INSERT INTO pairing (edition_id, giver_id, recipient_id) VALUES (?, ?, ?)",
-                    [(edition_id, g, r) for g, r in pairs])
+    con.executemany("INSERT INTO pairing (edition_id, giver_id, recipient_id, bought_at) VALUES (?, ?, ?, ?)",
+                    [(edition_id, g, r, bought.get((g, r))) for g, r in pairs])
 
 
 # ---------------------------------------------------------------- checking
