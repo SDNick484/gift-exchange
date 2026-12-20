@@ -124,7 +124,15 @@ main { max-width: 720px; margin: 0 auto; padding: 0 16px; }
 }
 .link-row > a .go { color: var(--link); font-weight: 700; text-decoration: underline; }
 .pairs { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.pairs li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.pairs li { padding: 6px 0; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.pairs li > * { min-width: 0; }
+.pair-names { flex: 1 1 auto; overflow-wrap: anywhere; }
+.pair-act { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.pair-msg { flex-basis: 100%; }
+.pair-msg:empty { display: none; }
+.bought { font-weight: 700; }
+.goodnews { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.goodnews > * { min-width: 0; }
 .pairs li:last-child { border-bottom: 0; }
 .title { font-weight: 700; overflow-wrap: anywhere; }
 .note { overflow-wrap: anywhere; white-space: pre-line; }

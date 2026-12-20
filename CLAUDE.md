@@ -61,14 +61,14 @@ db.py             SCHEMA, SCHEMA_VERSION, connect(), transaction(), migrate()
 common.py         ApiError, json_body, text, parse_cents, clean_url, now, today
 access.py         password hashing, unlock (option C), share links, gx_access/gx_admin cookies, admin session, throttle
 exchanges.py      exchanges, editions, people, roster, profile fields, current_edition
-pairings.py       draft save, problems, warnings, Mark paired, Unpair, visibility
+pairings.py       draft save, problems, warnings, Mark paired, Unpair, visibility, bought marks
 draw.py           in-app draw: forbidden_pairs, draw (randomized backtracking), preview tokens, publish, exclusions
 lists.py          participant pages, details, profile values, wish items, version checks, scoping helpers
 static/           index.html (the shell; GET / fills in __APP_NAME__), style.css, manifest.json (GET /manifest.json sets
                   name and short_name), icon.svg, robots.txt
 static/js/        hash-routed ES modules, no build step: main.js (router, header), core.js (esc and formatting, no DOM
                   at import), api.js (get/send; a 403 `locked` fires the unlock box), unlock.js (#/, the password box),
-                  whoami.js (gx_me_<slug> cookie and the "Which one are you?" picker), home.js (#/x/<slug>),
+                  whoami.js (gx_me_<slug> cookie and the "Which one are you?" picker), home.js (#/x/<slug>, bought marks),
                   person.js (#/x/<slug>/p/<pid>), admin.js (#/admin, #/admin/x/<id>),
                   admin-pairings.js (#/admin/e/<id>/pairings), admin-draw.js (#/admin/e/<id>/draw)
 tests/            conftest.py + one test file per module; test_frontend.py (shell, CSP and escaping scans over static/),
@@ -90,7 +90,7 @@ Later modules are listed so the layout is known; add each to this file when it l
   the per-year roster; timestamps are integer epoch seconds; `participant` rows are created lazily on first save.
 - The `pairing` table keeps only `UNIQUE(edition_id, giver_id)`: a draft can hold a doubled recipient or a self-pair so
   `pairings.problems` can name it, and `pairings.mark_paired` is the one guard that an edition is paired as a complete
-  permutation. Schema is v3 (see "Schema v2" and "Schema v3" below).
+  permutation. Schema is v4 (see "Schema v2", "Schema v3" and "Schema v4" below).
 - Schema v2: `wish_item.deleted_at INTEGER` (nullable), added by `db._to_v2` with `ALTER TABLE ... ADD COLUMN` inside
   the migrate transaction. The v1 `SCHEMA` text is never edited (a deployed v1 database was made from it); a fresh
   database runs v1 then v2. `tests/test_db.py` upgrades a populated v1 database and checks the rows survive.
@@ -98,7 +98,11 @@ Later modules are listed so the layout is known; add each to this file when it l
   primary key on all three (one row per unordered pair, read both ways; every reference `ON DELETE CASCADE`), and
   `draw_preview (token PRIMARY KEY, edition_id ON DELETE CASCADE, lookback, pairs /* JSON [[giver, recipient], ...] */,
   created_at)`. `tests/test_db.py` upgrades a populated v2 database (every old row and table definition unchanged, a
-  second migrate a no-op) and a v1 database straight to v3.
+  second migrate a no-op) and a v1 database straight to the current version.
+- Schema v4 (`db._to_v4`): `pairing.bought_at INTEGER` (nullable, epoch seconds), added with `ALTER TABLE ... ADD
+  COLUMN`: when the pair's gift was marked bought. Only the time is stored, never the gift or who marked it. Tests
+  that insert into `pairing` name their columns. `tests/test_db.py` upgrades populated v2 and v3 databases through
+  the shared `upgraded()` check.
 - `SECRET_KEY` comes from the environment, else `DATA_DIR/secret.key` (32 random bytes, mode 0600, created on first start).
 - Tests: `tests/conftest.py` sets the environment before importing `app`, gives every test a fresh database, and offers
   the fixtures `client`, `con`, `seed` (one exchange, one edition, people a, b, c) and `clock` (freezes `common.now`
@@ -112,7 +116,8 @@ Later modules are listed so the layout is known; add each to this file when it l
   `paired_ready_edition(admin, x, year=2026)`, `save_pairs`, `full_cycle(admin, e, ids)`,
   `paired_edition(admin, x, year, pairs)`, `set_household(admin, ids, label)`, `add_item(client, fx, pid, title,
   raw=False, edition=None, **extra) -> id`, `save_details(client, fx, pid, about=None, amazon_url=None, raw=False,
-  edition=None) -> version`, `put_profile(client, fx, pid, values, expected, updated_by="Sam")` and `field_id(fx, label)`.
+  edition=None) -> version`, `put_profile(client, fx, pid, values, expected, updated_by="Sam")`, `field_id(fx, label)`
+  and `mark_bought(client, fx, giver_id, bought=True, edition=None, raw=False) -> bought_at`.
 - Access (`access.py` docstring has the details): one typed password unlocks every active exchange whose hash matches
   (option C); a share link `/x/<slug>/join/<token>` opens only its own exchange, and a bad token sets nothing but still
   redirects. `gx_access` (salt `access`, `{"x": {id: password_version}}`, 400 days, `SameSite=Lax`) is re-issued on every
@@ -144,6 +149,13 @@ Later modules are listed so the layout is known; add each to this file when it l
   - `visible(admin=False)` is `None` unless the edition is `paired` or `closed`. `GET /api/x/<slug>` returns
     `pairings` for the current edition with `admin=False` always: the family page never shows a draft, even to the
     admin. The front end shows "Names not drawn yet." for `null`.
+  - Bought marks: `PUT /api/x/<slug>/pairings/<giver_id>/bought` `{edition_id (default: current), bought: true|false}`
+    -> `{"bought_at"}`, `@exchange_required`: anyone in the exchange marks any pair (a household shops together).
+    `pairings.set_bought`: marking twice keeps the first time (no version, no 409 for a race); 400 `bought must be
+    true or false.` (a real boolean, not `1`); 404 for a giver or edition outside the exchange and `No such pairing.`
+    for a giver with no row; 409 `Names not drawn yet.` in an open year; 423 `This year is closed.`. `visible()`
+    carries `bought_at` on every pair. A re-saved draft keeps a mark only where the giver still has the same recipient
+    (`save_draft_in_transaction`; the admin screen saves the draft before every Mark paired); Unpair keeps them.
 - Draw (`draw.py`; admin routes `POST /api/admin/editions/<id>/draw` `{lookback: 1..3 = 1, single_loop: bool = false}`,
   `POST .../draw/publish` `{token}`, `GET/PUT .../exclusions` `{pairs: [[a, b], ...]}`, all `@admin_required`):
   - Forbidden (`forbidden_pairs(con, edition_id, lookback)`, directed, roster members only): same household label
@@ -209,6 +221,13 @@ Later modules are listed so the layout is known; add each to this file when it l
     from the `gx_me_<slug>` person: "This is your page" and "Your sizes and favorites", "You're getting Sam" or
     "This is Sam's list" and "Sam's sizes and favorites", plus "Go to your own list" when you're on this year's
     roster. It is worked out again when the picker changes who you are. Home shows a "Your list" card for that person.
+  - Bought marks (`home.js`, reused by `person.js`): each "Who has whom" row is `li[data-giver]` with
+    `renderBought(pair, readOnly)`: "🎁 Bought" plus Undo, or Mark bought; `readOnly` (any status but `paired`) shows
+    the present only. Each button's `aria-label` names the pair. A tap redraws only that row. The recipient (the `gx_me_<slug>` person) gets "Good news: your
+    gift has been bought." once per phone: OK stores the pair's `bought_at` in `localStorage` under
+    `gx_seen_bought_<slug>_<edition id>` (`readSeen`/`writeSeen` swallow a missing or refusing store), so a gift
+    unmarked and marked again is news again; never in a closed year. The person page has the same control in
+    `[data-slot=bought]` only when `ownerOf` says "getting", redrawn when the picker changes who you are.
   - Draw screen (`admin-draw.js`, linked from the pairings screen): exclusions save on Add/Remove; a look-back select
     (1 to 3, default 1) and a single-loop checkbox; the preview lists names with Redraw and Publish, and any change to
     the rules or options drops it. Hidden with `drawBlocked(overview)`'s reason unless the year is open with no rows.

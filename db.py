@@ -7,7 +7,7 @@ Timestamps are integer epoch seconds; money is integer cents."""
 import sqlite3
 from contextlib import contextmanager
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Version 1 (a deployed database was created from this text: never edit it, add a step to MIGRATIONS instead).
 # Statements are separated by ";" and contain none themselves (no triggers): see _statements().
@@ -160,7 +160,13 @@ def _to_v3(con):
     con.execute("CREATE INDEX draw_preview_edition ON draw_preview(edition_id)")
 
 
-MIGRATIONS = {1: _to_v1, 2: _to_v2, 3: _to_v3}  # version -> step that brings version-1 up to it
+def _to_v4(con):
+    # "Bought": when someone marked this pair's gift as bought (pairings.set_bought), NULL until then and again after
+    # Undo. Only the time is kept, never what the gift is. ADD COLUMN leaves every pairing row as it is.
+    con.execute("ALTER TABLE pairing ADD COLUMN bought_at INTEGER")
+
+
+MIGRATIONS = {1: _to_v1, 2: _to_v2, 3: _to_v3, 4: _to_v4}  # version -> step that brings version-1 up to it
 
 
 def migrate(con):

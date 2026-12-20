@@ -237,3 +237,14 @@ def put_profile(client, fx, person_id, values, expected, updated_by="Sam"):
 def field_id(fx, label):
     return fx.con.execute("SELECT id FROM profile_field WHERE exchange_id = ? AND label = ?",
                           (fx.id, label)).fetchone()[0]
+
+
+def mark_bought(client, fx, giver_id, bought=True, edition=None, raw=False):
+    """PUT the bought mark for this giver's pair. Returns the stored bought_at (None after Undo), or the response
+    when raw."""
+    r = client.put(f"/api/x/{fx.slug}/pairings/{giver_id}/bought",
+                   json={"edition_id": edition or fx.edition, "bought": bought})
+    if raw:
+        return r
+    assert r.status_code == 200, r.get_json()
+    return r.get_json()["bought_at"]

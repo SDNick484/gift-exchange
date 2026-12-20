@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { cleanMe, meCookie, parseMe } from "../static/js/whoami.js";
 import {
   freshValues, lastText, lastUpdate, mergeFresh, ownerOf, profileBody, renderBasicsView, renderConflict, renderDetailsView,
-  renderItemView, renderReloaded, renderWhose, savedRows, stamps, UNDO_MS, renderUndo,
+  renderBoughtSlot, renderItemView, renderReloaded, renderWhose, savedRows, stamps, UNDO_MS, renderUndo,
 } from "../static/js/person.js";
 import { choicesFor, chosenOf, drawBlocked, pairsBody, renderChecks, renderDrawLink, rosterOf } from "../static/js/admin-pairings.js";
 import {
@@ -17,7 +17,10 @@ import {
   centsToText, moved, nextYear, renderAdminHome, renderField, renderLogin, renderPerson, rosterChoices,
 } from "../static/js/admin.js";
 import { ADMIN_SIGN_IN } from "../static/js/unlock.js";
-import { factsOf, ideasLabel, myListOf, personHash, renderHome, youFirst, youreGetting } from "../static/js/home.js";
+import {
+  boughtFor, boughtPath, factsOf, ideasLabel, myListOf, noteDue, personHash, readSeen, renderBought, renderHome, seenKey,
+  writeSeen, youFirst, youreGetting,
+} from "../static/js/home.js";
 import { dayLabel, daysLabel, esc, eventDateLabel, hostLabel, inkFor, isStale, monthLabel, money, parseHash, validAccent } from "../static/js/core.js";
 
 test("esc", () => assert.equal(esc(`<a href="x">'&`), "&lt;a href=&quot;x&quot;&gt;&#39;&amp;"));
@@ -380,4 +383,105 @@ test("home: a Your list card for the phone's person when they're on this year's 
   const html = renderHome(h, { person_id: 2, name: "Sam" }, null);
   assert.ok(html.includes("Your list") && html.includes(`href="${personHash("family", 2, null)}"`) && html.includes("Add your sizes"));
   assert.ok(!renderHome(h, { person_id: null, name: "Riley" }, null).includes("Your list"));
+});
+
+// ---------------------------------------------------------------- bought marks
+const SAM = { person_id: 2, name: "Sam" };
+const BOUGHT_PAIRS = [
+  { giver_id: 1, giver: "Alex", recipient_id: 2, recipient: "Sam", bought_at: 50 },
+  { giver_id: 2, giver: "Sam", recipient_id: 1, recipient: "Alex", bought_at: null },
+];
+const boughtHome = status => ({
+  exchange: { slug: "family", name: "Family", accent_color: null },
+  edition: { id: 7, label: "2026", year: 2026, status, rules: "", days_until: null },
+  editions: [{ id: 7, label: "2026", status }],
+  people: [{ id: 1, name: "Alex", item_count: 0 }, { id: 2, name: "Sam", item_count: 0 }],
+  pairings: BOUGHT_PAIRS,
+});
+
+test("boughtFor finds the bought pair I receive", () => {
+  assert.equal(boughtFor(BOUGHT_PAIRS, SAM).giver_id, 1);
+  assert.equal(boughtFor(BOUGHT_PAIRS, { person_id: 1, name: "Alex" }), null);
+  assert.equal(boughtFor(BOUGHT_PAIRS, { person_id: null, name: "Riley" }), null);
+  assert.equal(boughtFor(BOUGHT_PAIRS, null), null);
+  assert.equal(boughtFor(null, SAM), null);
+});
+
+test("noteDue: once per mark, never in a closed year", () => {
+  const pair = { bought_at: 50 };
+  assert.equal(noteDue(pair, null, "paired"), true);
+  assert.equal(noteDue(pair, "50", "paired"), false);
+  assert.equal(noteDue(pair, "40", "paired"), true); // unmarked and marked again
+  assert.equal(noteDue(pair, null, "closed"), false);
+  assert.equal(noteDue(null, null, "paired"), false);
+});
+
+test("readSeen and writeSeen survive a missing or throwing localStorage", () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const use = value => Object.defineProperty(globalThis, "localStorage", { value, configurable: true, writable: true });
+  try {
+    use(undefined);
+    assert.equal(readSeen("k"), null);
+    assert.doesNotThrow(() => writeSeen("k", "50"));
+    use({ getItem() { throw new Error("private mode"); }, setItem() { throw new Error("private mode"); } });
+    assert.equal(readSeen("k"), null);
+    assert.doesNotThrow(() => writeSeen("k", "50"));
+    const kept = new Map();
+    use({ getItem: k => (kept.has(k) ? kept.get(k) : null), setItem: (k, v) => kept.set(k, v) });
+    writeSeen("k", "50");
+    assert.equal(readSeen("k"), "50");
+    assert.equal(readSeen("other"), null);
+  } finally {
+    if (had) Object.defineProperty(globalThis, "localStorage", had);
+    else delete globalThis.localStorage;
+  }
+});
+
+test("renderBought: the present, and a button only while the year can change", () => {
+  const [bought, not] = BOUGHT_PAIRS;
+  assert.ok(renderBought(bought, false).includes("🎁 Bought") && renderBought(bought, false).includes(`data-act="unbought"`));
+  assert.ok(!renderBought(bought, false).includes(`data-act="bought"`));
+  assert.ok(renderBought(not, false).includes(`data-act="bought"`) && !renderBought(not, false).includes("🎁"));
+  assert.ok(renderBought(bought, true).includes("🎁 Bought") && !renderBought(bought, true).includes("<button"));
+  assert.equal(renderBought(not, true), "");
+});
+
+test("seenKey and boughtPath", () => {
+  assert.equal(seenKey("family", 7), "gx_seen_bought_family_7");
+  assert.equal(boughtPath("family", 3), "/api/x/family/pairings/3/bought");
+});
+
+test("home: each pair has its control, and the recipient is told once", () => {
+  const html = renderHome(boughtHome("paired"), SAM, null);
+  assert.ok(html.includes("Good news: your gift has been bought. 🎁"));
+  assert.ok(html.includes(`data-giver="1"`) && html.includes(`data-act="unbought"`) && html.includes(`data-act="bought"`));
+  assert.ok(!renderHome(boughtHome("paired"), SAM, null, "50").includes("Good news")); // this phone has seen it
+  assert.ok(!renderHome(boughtHome("paired"), { person_id: 1, name: "Alex" }, null).includes("Good news"));
+});
+
+test("home: a closed year keeps the present but has no buttons and no note", () => {
+  const html = renderHome(boughtHome("closed"), SAM, null);
+  assert.ok(html.includes("🎁 Bought"));
+  assert.ok(!html.includes(`data-act="bought"`) && !html.includes(`data-act="unbought"`) && !html.includes("Good news"));
+});
+
+test("person page: Mark bought only on the page of the person you're getting", () => {
+  const [bought, not] = BOUGHT_PAIRS;
+  const getting = { kind: "getting", name: "Alex", mine: 2 };
+  assert.ok(renderBoughtSlot(getting, not, false).includes(`data-act="bought"`));
+  assert.ok(renderBoughtSlot(getting, bought, false).includes(`data-act="unbought"`));
+  assert.ok(renderBoughtSlot(getting, bought, true).includes("🎁 Bought") && !renderBoughtSlot(getting, bought, true).includes("<button"));
+  assert.equal(renderBoughtSlot(getting, not, true), "");
+  assert.equal(renderBoughtSlot(getting, null, false), "");
+  assert.equal(renderBoughtSlot({ kind: "you", name: "Sam", mine: null }, not, false), "");
+  assert.equal(renderBoughtSlot({ kind: "other", name: "Alex", mine: 2 }, not, false), "");
+});
+
+test("renderBought: each button says whose gift it is, and the mark is announced", () => {
+  const [bought, not] = BOUGHT_PAIRS;
+  assert.ok(renderBought(not, false).includes(`aria-label="Mark Sam&#39;s gift for Alex bought"`));
+  assert.ok(renderBought(bought, false).includes(`aria-label="Undo: Alex&#39;s gift for Sam is not bought yet"`));
+  assert.ok(renderBought(bought, true).includes(`role="status"`));
+  const odd = { giver_id: 9, giver: `<b>"x"`, recipient_id: 1, recipient: "Alex", bought_at: null };
+  assert.ok(!renderBought(odd, false).includes("<b>"));
 });

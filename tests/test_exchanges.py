@@ -5,7 +5,7 @@ from conftest import mk_edition, put_roster, roster_ids
 
 
 def pair(con, edition, giver, recipient):
-    con.execute("INSERT INTO pairing VALUES (?,?,?)", (edition, giver, recipient))
+    con.execute("INSERT INTO pairing (edition_id, giver_id, recipient_id) VALUES (?,?,?)", (edition, giver, recipient))
     con.commit()
 
 
@@ -49,7 +49,7 @@ def test_password_change_rotates_link_and_version(admin, con, x):
 
 def test_roster_change_cannot_orphan_a_pairing(admin, con, x):
     e = mk_edition(admin, x.id, 2026); put_roster(admin, e, [x.alex, x.sam, x.jordan])
-    con.execute("INSERT INTO pairing VALUES (?,?,?)", (e, x.alex, x.sam)); con.commit()
+    con.execute("INSERT INTO pairing (edition_id, giver_id, recipient_id) VALUES (?,?,?)", (e, x.alex, x.sam)); con.commit()
     r = admin.put(f"/api/admin/editions/{e}/roster", json={"person_ids": [x.alex, x.jordan]})
     assert r.status_code == 409 and "Sam" in r.get_json()["error"]
     assert admin.patch(f"/api/admin/people/{x.sam}", json={"active": False}).status_code == 409

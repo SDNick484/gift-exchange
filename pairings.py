@@ -10,6 +10,7 @@ Rules kept here:
 - Only mark_paired sets an edition to 'paired', and only when problems() is empty: a complete permutation of the roster.
 - A household clash or a repeat of last year's pairing is a warning, never a problem. The bowl's result wins.
 - The family sees names only once the edition is 'paired' or 'closed' (visible()); a draft is admin-only."""
+import common
 from common import ApiError
 from db import transaction
 
@@ -71,9 +72,14 @@ def save_draft_in_transaction(con, edition_id: int, pairs: list[tuple[int, int |
         if giver in seen:
             raise ApiError(400, f"{roster[giver]} is listed twice as a giver.")
         seen.add(giver)
+    # A bought mark belongs to a giver and their recipient: it survives a re-save of the same pair (the admin screen
+    # saves the draft before every Mark paired) and goes when the giver's recipient changes.
+    bought = {(g, r): t for g, r, t in con.execute(
+        "SELECT giver_id, recipient_id, bought_at FROM pairing WHERE edition_id = ? AND recipient_id IS NOT NULL",
+        (edition_id,))}
     con.execute("DELETE FROM pairing WHERE edition_id = ?", (edition_id,))
-    con.executemany("INSERT INTO pairing (edition_id, giver_id, recipient_id) VALUES (?, ?, ?)",
-                    [(edition_id, g, r) for g, r in pairs])
+    con.executemany("INSERT INTO pairing (edition_id, giver_id, recipient_id, bought_at) VALUES (?, ?, ?, ?)",
+                    [(edition_id, g, r, bought.get((g, r))) for g, r in pairs])
 
 
 # ---------------------------------------------------------------- checking
@@ -153,6 +159,28 @@ def unpair(con, edition_id: int) -> None:
         con.execute("UPDATE edition SET status = 'open' WHERE id = ?", (edition_id,))
 
 
+# ---------------------------------------------------------------- bought
+def set_bought(con, edition_id: int, giver_id: int, bought: bool) -> int | None:
+    """Mark (or, with bought False, unmark) this giver's gift as bought and return the stored bought_at. Only the
+    time is kept. Marking a pair that is already marked keeps its first time, so two phones tapping at once agree.
+    409 while the names aren't drawn, 423 in a closed year, 404 when this giver has no pairing in the edition."""
+    with transaction(con):
+        status = _edition(con, edition_id)["status"]
+        if status == "open":
+            raise ApiError(409, "Names not drawn yet.")
+        if status == "closed":
+            raise ApiError(423, "This year is closed.")
+        where = "WHERE edition_id = ? AND giver_id = ?"
+        if bought:
+            done = con.execute(f"UPDATE pairing SET bought_at = COALESCE(bought_at, ?) {where}",
+                               (common.now(), edition_id, giver_id))
+        else:
+            done = con.execute(f"UPDATE pairing SET bought_at = NULL {where}", (edition_id, giver_id))
+        if done.rowcount == 0:
+            raise ApiError(404, "No such pairing.")
+        return con.execute(f"SELECT bought_at FROM pairing {where}", (edition_id, giver_id)).fetchone()[0]
+
+
 # ---------------------------------------------------------------- reading
 def overview(con, edition_id: int) -> dict:
     """What the admin's pairing page shows: {"pairs", "problems", "warnings", "status"}, the draft included."""
@@ -162,12 +190,13 @@ def overview(con, edition_id: int) -> dict:
 
 
 def visible(con, edition_id: int, *, admin: bool) -> list[dict] | None:
-    """[{"giver_id","giver","recipient_id","recipient"}] sorted by giver name, or None while the family may not see
+    """[{"giver_id","giver","recipient_id","recipient","bought_at"}] sorted by giver name, or None while the family may not see
     them: the edition is open and the viewer is not the admin. A draft row has recipient_id and recipient None."""
     ed = _edition(con, edition_id)
     if ed["status"] not in ("paired", "closed") and not admin:
         return None
-    rows = con.execute("SELECT r.giver_id, g.name AS giver, r.recipient_id, t.name AS recipient FROM pairing r "
+    rows = con.execute("SELECT r.giver_id, g.name AS giver, r.recipient_id, t.name AS recipient, r.bought_at "
+                       "FROM pairing r "
                        "JOIN person g ON g.id = r.giver_id LEFT JOIN person t ON t.id = r.recipient_id "
                        "WHERE r.edition_id = ? ORDER BY g.name COLLATE NOCASE, g.id", (edition_id,))
     return [dict(r) for r in rows]
