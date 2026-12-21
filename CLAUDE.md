@@ -93,7 +93,7 @@ Later modules are listed so the layout is known; add each to this file when it l
   the per-year roster; timestamps are integer epoch seconds; `participant` rows are created lazily on first save.
 - The `pairing` table keeps only `UNIQUE(edition_id, giver_id)`: a draft can hold a doubled recipient or a self-pair so
   `pairings.problems` can name it, and `pairings.mark_paired` is the one guard that an edition is paired as a complete
-  permutation. Schema is v4 (see "Schema v2", "Schema v3" and "Schema v4" below).
+  permutation. Schema is v5 (see "Schema v2" to "Schema v5" below).
 - Schema v2: `wish_item.deleted_at INTEGER` (nullable), added by `db._to_v2` with `ALTER TABLE ... ADD COLUMN` inside
   the migrate transaction. The v1 `SCHEMA` text is never edited (a deployed v1 database was made from it); a fresh
   database runs v1 then v2. `tests/test_db.py` upgrades a populated v1 database and checks the rows survive.
@@ -106,6 +106,10 @@ Later modules are listed so the layout is known; add each to this file when it l
   COLUMN`: when the pair's gift was marked bought. Only the time is stored, never the gift or who marked it. Tests
   that insert into `pairing` name their columns. `tests/test_db.py` upgrades populated v2 and v3 databases through
   the shared `upgraded()` check.
+- Schema v5 (`db._to_v5`): `wish_item.bought_at INTEGER` and `wish_item.bought_by TEXT` (both nullable), added with
+  `ALTER TABLE ... ADD COLUMN`: when a shopper marked the idea bought and the name they go by. The list's owner never
+  gets them back from the server (see "Bought ideas"). `tests/test_db.py`'s `upgraded()` knows which columns each
+  version added (`ADDED`) and upgrades populated v1 to v4 databases.
 - `SECRET_KEY` comes from the environment, else `DATA_DIR/secret.key` (32 random bytes, mode 0600, created on first start).
 - Tests: `tests/conftest.py` sets the environment before importing `app`, gives every test a fresh database, and offers
   the fixtures `client`, `con`, `seed` (one exchange, one edition, people a, b, c) and `clock` (freezes `common.now`

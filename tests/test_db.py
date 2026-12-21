@@ -13,7 +13,7 @@ def test_migrate_creates_every_table(con):
     names = {r["name"] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"meta","exchange","edition","person","edition_people","participant","pairing",
             "wish_item","profile_field","profile_value","login_failure","draw_exclusion","draw_preview"} <= names
-    assert con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "4"
+    assert con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "5"
 
 
 def test_migrate_is_idempotent(con):
@@ -34,11 +34,11 @@ def test_v1_database_upgrades_to_the_current_version_keeping_its_rows(tmp_path):
               "updated_at, updated_by) VALUES (7, 1, 1, 'Socks', 'https://example.com/s', 'blue', 3, 4, 5, 6, 'Alex')")
     assert "deleted_at" not in {r["name"] for r in c.execute("PRAGMA table_info(wish_item)")}
     db.migrate(c)
-    assert c.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(db.SCHEMA_VERSION) == "4"
+    assert c.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(db.SCHEMA_VERSION) == "5"
     row = c.execute("SELECT * FROM wish_item").fetchone()
     assert dict(row) == {"id": 7, "edition_id": 1, "person_id": 1, "title": "Socks", "url": "https://example.com/s",
                          "note": "blue", "sort_order": 3, "version": 4, "created_at": 5, "updated_at": 6,
-                         "updated_by": "Alex", "deleted_at": None}
+                         "updated_by": "Alex", "deleted_at": None, "bought_at": None, "bought_by": None}
     assert {"draw_exclusion", "draw_preview"} <= {r[0] for r in c.execute("SELECT name FROM sqlite_master")}  # v1 -> v3
     before = [tuple(r) for r in c.execute("SELECT * FROM sqlite_master ORDER BY name")]
     db.migrate(c)                                 # a second start changes nothing
@@ -80,22 +80,29 @@ def dump(c, tables=OLD_TABLES):
     return {t: sorted(tuple(r) for r in c.execute(f"SELECT * FROM {t}")) for t in tables}
 
 
+# Columns added to an old table since the version in the key: name -> (first version that has them, SQL added).
+ADDED = {"pairing": (4, ", bought_at INTEGER"), "wish_item": (5, ", bought_at INTEGER, bought_by TEXT")}
+
+
 def upgraded(c, old_version):
     """Migrates c to the current version and checks nothing the family typed moved: every old row is there column
-    for column (pairing rows gain bought_at = NULL), no table but pairing was redefined, and a second start is a
-    no-op. Returns the new sqlite_master {name: sql}."""
+    for column (columns added since old_version are NULL on every old row), no table was redefined beyond those
+    added columns, and a second start is a no-op. Returns the new sqlite_master {name: sql}."""
     before = dump(c)
     old_schema = {r["name"]: r["sql"] for r in c.execute("SELECT name, sql FROM sqlite_master")}
     db.migrate(c)
     after = dump(c)
-    assert after.pop("meta") == [("schema_version", "4")] and before.pop("meta") == [("schema_version", old_version)]
-    assert all(row[3:] == (None,) for row in after["pairing"])       # v4: bought_at, empty for every old pair
-    after["pairing"] = [row[:3] for row in after["pairing"]]
-    assert after == before                                           # every old row, column for column
+    assert after.pop("meta") == [("schema_version", "5")] and before.pop("meta") == [("schema_version", old_version)]
     new_schema = {r["name"]: r["sql"] for r in c.execute("SELECT name, sql FROM sqlite_master")}
-    assert {k: new_schema[k] for k in old_schema if k != "pairing"} == {k: v for k, v in old_schema.items()
-                                                                        if k != "pairing"}  # no old table rebuilt
-    assert new_schema["pairing"].replace(", bought_at INTEGER", "") == old_schema["pairing"]   # only the column added
+    grown = {t: sql for t, (since, sql) in ADDED.items() if int(old_version) < since}
+    for table, sql in grown.items():
+        width = len(before[table][0])
+        assert all(set(row[width:]) == {None} for row in after[table])   # the new columns, empty on every old row
+        after[table] = [row[:width] for row in after[table]]
+        assert new_schema[table].replace(sql, "") == old_schema[table]   # only the columns added
+    assert after == before                                           # every old row, column for column
+    assert {k: new_schema[k] for k in old_schema if k not in grown} == {k: v for k, v in old_schema.items()
+                                                                        if k not in grown}  # no old table rebuilt
     assert c.execute("PRAGMA foreign_key_check").fetchall() == []
     snapshot = ([tuple(r) for r in c.execute("SELECT * FROM sqlite_master ORDER BY name")], dump(c))
     db.migrate(c)                                                    # a second start changes nothing
@@ -123,6 +130,23 @@ def test_v3_database_upgrades_to_v4(tmp_path):
     assert dump(c, ("draw_exclusion", "draw_preview")) == draw_rows
     assert c.execute("SELECT COUNT(*) FROM pairing WHERE bought_at IS NULL").fetchone()[0] == 4
     c.close()
+
+
+def test_v4_database_upgrades_to_v5(tmp_path):
+    c = v2_database(str(tmp_path / "v4.db"))
+    with db.transaction(c):                       # ... and as the v4 release left it, with one gift marked bought
+        db.MIGRATIONS[3](c)
+        db.MIGRATIONS[4](c)
+        c.execute("UPDATE meta SET value = '4' WHERE key = 'schema_version'")
+    c.execute("UPDATE pairing SET bought_at = 5 WHERE edition_id = 1 AND giver_id = 1")
+    upgraded(c, "4")
+    assert c.execute("SELECT bought_at FROM pairing WHERE edition_id = 1 AND giver_id = 1").fetchone()[0] == 5
+    assert c.execute("SELECT COUNT(*) FROM wish_item WHERE bought_at IS NOT NULL OR bought_by IS NOT NULL").fetchone()[0] == 0
+    c.close()
+
+
+def test_fresh_database_has_item_bought_columns(con):
+    assert {"bought_at", "bought_by"} <= {r["name"] for r in con.execute("PRAGMA table_info(wish_item)")}
 
 
 def test_fresh_database_has_bought_at(con):
