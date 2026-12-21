@@ -63,7 +63,8 @@ access.py         password hashing, unlock (option C), share links, gx_access/gx
 exchanges.py      exchanges, editions, people, roster, profile fields, current_edition
 pairings.py       draft save, problems, warnings, Mark paired, Unpair, visibility, bought marks
 draw.py           in-app draw: forbidden_pairs, draw (randomized backtracking), preview tokens, publish, exclusions
-lists.py          participant pages, details, profile values, wish items, version checks, scoping helpers
+lists.py          participant pages, details, profile values, wish items, version checks, scoping helpers, the viewer
+                  rule and bought ideas
 static/           index.html (the shell; GET / fills in __APP_NAME__), style.css, manifest.json (GET /manifest.json sets
                   name and short_name), icon.svg, robots.txt
 static/js/        hash-routed ES modules, no build step: main.js (router, header), core.js (esc and formatting, no DOM
@@ -124,7 +125,9 @@ Later modules are listed so the layout is known; add each to this file when it l
   `paired_edition(admin, x, year, pairs)`, `set_household(admin, ids, label)`, `add_item(client, fx, pid, title,
   raw=False, edition=None, **extra) -> id`, `save_details(client, fx, pid, about=None, amazon_url=None, raw=False,
   edition=None) -> version`, `put_profile(client, fx, pid, values, expected, updated_by="Sam")`, `field_id(fx, label)`
-  and `mark_bought(client, fx, giver_id, bought=True, edition=None, raw=False) -> bought_at`.
+  `mark_bought(client, fx, giver_id, bought=True, edition=None, raw=False) -> bought_at`, `set_me(client, slug,
+  person_id, name="Jordan")` and `clear_me(client, slug)` (the `gx_me_<slug>` cookie; `person_id=None` is "Just
+  looking") and `mark_item(client, fx, item_id, bought=True, raw=False, by="Jordan") -> {"bought_at", "bought_by"}`.
 - Access (`access.py` docstring has the details): one typed password unlocks every active exchange whose hash matches
   (option C); a share link `/x/<slug>/join/<token>` opens only its own exchange, and a bad token sets nothing but still
   redirects. `gx_access` (salt `access`, `{"x": {id: password_version}}`, 400 days, `SameSite=Lax`) is re-issued on every
@@ -210,6 +213,18 @@ Later modules are listed so the layout is known; add each to this file when it l
     earlier edition (by year, same exchange) whose roster had the person; live items are copied to the end of the
     target list, skipping titles already live there (case-insensitive). 400 `Nothing to bring over.` when none; the
     target needs the person on its roster (404) and is 423 when closed.
+  - Bought ideas (spec `docs/superpowers/specs/2026-12-20-item-bought-design.md`): a shopper marks one idea bought and
+    the list's owner never finds out. `lists.viewer(raw cookie, person_id)` reads the plain `gx_me_<slug>` cookie:
+    `OWNER` when it names the page's person, `SHOPPER` for anyone else or "Just looking", `NOBODY` without one or
+    with any other shape (never a 500). The cookie is trusted for nothing else, and this is a guard against
+    accidents, not secrecy. Only a `SHOPPER`'s `GET /people/<pid>` has `"marks": true` and `bought_at`/`bought_by`
+    on each item; for anyone else the response has no `bought` anywhere (tests assert on the raw text).
+    `PUT /items/<id>/bought` `{bought: true|false, updated_by}` -> `{"bought_at", "bought_by"}`: 404 by `item_of`,
+    then 403 `You can't mark ideas on this list.` unless `SHOPPER`, 400 `bought must be true or false.`, 423 closed;
+    an open year is fine. `lists.set_item_bought`: the first mark wins, any shopper clears any mark, and it never
+    touches `version`, `updated_at` or `updated_by` (the owner's open form must still save, and "last changed" must
+    not name the shopper). No other item route returns mark fields. An edit and a delete-then-restore keep the
+    mark; bring-over copies none.
 - Frontend (`static/js/`, Task 7): native ES modules, hash routes, `static/js/package.json` is `{"type": "module"}`.
   - Escaping: markup is built in template literals whose every `${...}` is exactly one call to `esc`, `money`,
     `daysLabel`, `monthLabel` or a `render*` function, never in an unquoted attribute; `innerHTML` is only ever

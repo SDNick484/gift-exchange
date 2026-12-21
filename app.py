@@ -586,6 +586,21 @@ def item_restore(slug, item_id):
     return jsonify(ok=True)
 
 
+@app.put("/api/x/<slug>/items/<int:item_id>/bought")
+@exchange_required
+def item_bought(slug, item_id):
+    """{bought: true|false, updated_by} -> {"bought_at": seconds or null, "bought_by": name or null}. One idea,
+    marked by a shopper: 403 for the person whose list it is and for a phone that hasn't said who it is, who never
+    see the marks either (lists.viewer)."""
+    d = json_body()
+    item = lists.item_of(db(), g.exchange["id"], item_id)
+    if _viewer(slug, item["person_id"]) != lists.SHOPPER:
+        raise ApiError(403, "You can't mark ideas on this list.")
+    if not isinstance(d.get("bought"), bool):
+        raise ApiError(400, "bought must be true or false.")
+    return jsonify(lists.set_item_bought(db(), item_id, d["bought"], lists.updated_by_of(d)))
+
+
 @app.put("/api/x/<slug>/pairings/<int:giver_id>/bought")
 @exchange_required
 def pairing_bought(slug, giver_id):

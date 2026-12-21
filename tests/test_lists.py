@@ -1,12 +1,13 @@
 """Participant pages, details, profile values and wish items, with version checks and scoping (Task 6)."""
 import json
+import types
 import urllib.parse
 
 import pytest
 
 import app as exchange
 import lists
-from conftest import add_item, clear_me, field_id, mk_edition, put_profile, put_roster, save_details, set_me
+from conftest import add_item, clear_me, field_id, mark_item, mk_edition, put_profile, put_roster, save_details, set_me
 
 RELOAD = "Someone else just changed this list. Reload to see it."
 
@@ -595,3 +596,127 @@ def test_cookie_for_someone_else_is_a_shopper(family, fx, other):
     clear_me(family, fx.slug)
     set_me(family, other.slug, fx.jordan)         # another exchange's cookie says nothing about this one
     assert _page(family, fx, fx.sam).get_json()["marks"] is False
+
+
+# ---------------------------------------------------------------- bought ideas: marking
+NOT_YOURS = {"error": "You can't mark ideas on this list."}
+
+
+def _shopper(family, fx, title="Socks"):
+    """Jordan's phone, and one idea on Sam's list. Returns the idea's id."""
+    set_me(family, fx.slug, fx.jordan, "Jordan")
+    return add_item(family, fx, fx.sam, title)
+
+
+def _marks(family, fx):
+    return [(i["bought_at"], i["bought_by"]) for i in _page(family, fx, fx.sam).get_json()["items"]]
+
+
+def _row(fx, item_id):
+    return tuple(fx.con.execute("SELECT version, updated_at, updated_by, bought_at, bought_by FROM wish_item "
+                                "WHERE id = ?", (item_id,)).fetchone())
+
+
+def test_mark_and_unmark_an_idea(family, fx, clock):
+    item = _shopper(family, fx)
+    assert mark_item(family, fx, item) == {"bought_at": clock.t, "bought_by": "Jordan"}
+    assert _marks(family, fx) == [(clock.t, "Jordan")]
+    assert mark_item(family, fx, item, bought=False) == {"bought_at": None, "bought_by": None}
+    assert _marks(family, fx) == [(None, None)]
+    assert mark_item(family, fx, item, bought=False) == {"bought_at": None, "bought_by": None}   # already unmarked
+
+
+def test_first_mark_wins(family, fx, clock):
+    item = _shopper(family, fx)
+    first = mark_item(family, fx, item)
+    clock.advance(60)
+    assert mark_item(family, fx, item, by="Riley") == first == {"bought_at": clock.t - 60, "bought_by": "Jordan"}
+
+
+def test_mark_leaves_the_idea_as_the_owner_knows_it(family, fx, clock):
+    item = _shopper(family, fx)
+    before = _row(fx, item)[:3]
+    clock.advance(60)
+    mark_item(family, fx, item)
+    mark_item(family, fx, item, bought=False)
+    mark_item(family, fx, item)
+    assert _row(fx, item)[:3] == before           # version, updated_at, updated_by: a mark is not an edit
+    set_me(family, fx.slug, fx.sam, "Sam")        # the owner's phone: nothing anywhere says "bought"
+    answers = [family.patch(f"/api/x/{fx.slug}/items/{item}",
+                            json={"title": "Wool socks", "version": before[0], "updated_by": "Sam"}),
+               family.put(f"/api/x/{fx.slug}/people/{fx.sam}/details",
+                          json={"edition_id": fx.edition, "about": "hi", "version": 0, "updated_by": "Sam"}),
+               family.post(f"/api/x/{fx.slug}/people/{fx.sam}/items",
+                           json={"edition_id": fx.edition, "title": "Hat", "updated_by": "Sam"}),
+               _page(family, fx, fx.sam)]
+    assert [r.status_code for r in answers] == [200, 200, 201, 200]     # the pre-mark version still saves
+    assert not any("bought" in r.get_data(as_text=True) for r in answers)
+    set_me(family, fx.slug, fx.jordan, "Jordan")
+    assert _marks(family, fx)[0] == (clock.t, "Jordan")                 # an edit keeps the mark
+
+
+def test_owner_and_nobody_cannot_mark(family, fx):
+    item = _shopper(family, fx)
+    mark_item(family, fx, item)
+    marked = _row(fx, item)
+    for who in ("owner", "nobody", "garbage"):
+        clear_me(family, fx.slug)
+        if who == "owner":
+            set_me(family, fx.slug, fx.sam, "Sam")
+        elif who == "garbage":
+            family.set_cookie(f"gx_me_{fx.slug}", "garbage")
+        for bought in (True, False):
+            r = mark_item(family, fx, item, bought=bought, raw=True, by="Sam")
+            assert (r.status_code, r.get_json()) == (403, NOT_YOURS), who
+    assert _row(fx, item) == marked               # the owner can neither see nor clear the mark
+
+
+def test_mark_status_codes(family, fx, other, admin):
+    item = _shopper(family, fx)
+    url = f"/api/x/{fx.slug}/items/{item}/bought"
+    for body in ({"bought": 1}, {"bought": "yes"}, {}, {"bought": None}):
+        r = family.put(url, json={"updated_by": "Jordan", **body})
+        assert (r.status_code, r.get_json()) == (400, {"error": "bought must be true or false."}), body
+    for body in ({"bought": True}, {"bought": True, "updated_by": ""}, {"bought": True, "updated_by": "x" * 61}):
+        assert family.put(url, json=body).status_code == 400, body
+    assert _row(fx, item)[3:] == (None, None)
+    theirs = add_item(family, types.SimpleNamespace(slug=other.slug, edition=other.edition), other.alex, "Mug")
+    assert mark_item(family, fx, theirs, raw=True).status_code == 404   # another exchange's idea through this slug
+    assert mark_item(family, fx, 987654, raw=True).status_code == 404
+    gone = add_item(family, fx, fx.sam, "Hat")
+    assert family.delete(f"/api/x/{fx.slug}/items/{gone}", json={"version": 1}).status_code == 200
+    r = mark_item(family, fx, gone, raw=True)
+    assert (r.status_code, r.get_json()) == (404, {"error": "No such item."})
+    assert mark_item(family, fx, item)["bought_by"] == "Jordan"         # an open year (names not drawn) is fine
+    admin.patch(f"/api/admin/editions/{fx.edition}", json={"status": "closed"})
+    for bought in (True, False):
+        r = mark_item(family, fx, item, bought=bought, raw=True)
+        assert (r.status_code, r.get_json()) == (423, {"error": "This year is closed."})
+    assert _marks(family, fx) == [(_row(fx, item)[3], "Jordan")]       # a closed year still shows it
+
+
+def test_mark_with_an_odd_name(family, fx):
+    item = add_item(family, fx, fx.sam, "Socks")
+    set_me(family, fx.slug, None, name="Zoë 100%")                      # just looking
+    assert mark_item(family, fx, item, by="Zoë 100%")["bought_by"] == "Zoë 100%"
+    assert _marks(family, fx)[0][1] == "Zoë 100%"
+
+
+def test_mark_survives_delete_and_restore(family, fx):
+    item = _shopper(family, fx)
+    mark = mark_item(family, fx, item)
+    assert family.delete(f"/api/x/{fx.slug}/items/{item}", json={"version": 1}).status_code == 200
+    assert _marks(family, fx) == []
+    assert family.post(f"/api/x/{fx.slug}/items/{item}/restore", json={}).status_code == 200
+    assert _marks(family, fx) == [(mark["bought_at"], "Jordan")]
+
+
+def test_bring_over_copies_no_mark(admin, family, fx, x):
+    item = _shopper(family, fx)
+    mark_item(family, fx, item)
+    e27 = mk_edition(admin, x.id, 2027)
+    put_roster(admin, e27, [fx.alex, fx.sam, fx.jordan])
+    r = family.post(f"/api/x/{fx.slug}/people/{fx.sam}/bring-over", json={"edition_id": e27, "updated_by": "Sam"})
+    assert r.get_json() == {"copied": 1}
+    items = family.get(f"/api/x/{fx.slug}/people/{fx.sam}?edition={e27}").get_json()["items"]
+    assert [(i["title"], i["bought_at"], i["bought_by"]) for i in items] == [("Socks", None, None)]

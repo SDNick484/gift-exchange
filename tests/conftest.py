@@ -260,3 +260,13 @@ def set_me(client, slug, person_id, name="Jordan"):
 
 def clear_me(client, slug):
     client.delete_cookie(f"gx_me_{slug}")
+
+
+def mark_item(client, fx, item_id, bought=True, raw=False, by="Jordan"):
+    """PUT the bought mark on one idea, as the shopper `by`. Returns {"bought_at", "bought_by"} as stored, or the
+    response when raw."""
+    r = client.put(f"/api/x/{fx.slug}/items/{item_id}/bought", json={"bought": bought, "updated_by": by})
+    if raw:
+        return r
+    assert r.status_code == 200, r.get_json()
+    return r.get_json()

@@ -306,6 +306,23 @@ def restore_item(con, item_id: int) -> None:
         con.execute("UPDATE wish_item SET deleted_at = NULL WHERE id = ?", (item_id,))
 
 
+def set_item_bought(con, item_id: int, bought: bool, by: str) -> dict:
+    """Mark one idea bought by the shopper `by`, or clear the mark. Returns what is stored now. Marking an idea that
+    is already marked keeps the first time and name (no version, no 409 for a race); any shopper may clear any mark.
+    It is not an edit: version, updated_at and updated_by stay, so the owner's open form still saves and "last
+    changed" doesn't name the shopper. 404 when the idea went, 423 in a closed year. The caller has checked scope
+    (item_of) and that this phone is a SHOPPER (viewer)."""
+    with transaction(con):
+        _open_item(con, item_id)
+        if bought:
+            con.execute("UPDATE wish_item SET bought_at = ?, bought_by = ? WHERE id = ? AND bought_at IS NULL",
+                        (common.now(), by, item_id))
+        else:
+            con.execute("UPDATE wish_item SET bought_at = NULL, bought_by = NULL WHERE id = ?", (item_id,))
+        row = con.execute("SELECT bought_at, bought_by FROM wish_item WHERE id = ?", (item_id,)).fetchone()
+    return {"bought_at": row["bought_at"], "bought_by": row["bought_by"]}
+
+
 def purge_deleted(con) -> int:
     """Drop items soft-deleted more than PURGE_AFTER seconds ago (they can no longer be restored). Run at start-up."""
     with transaction(con):
