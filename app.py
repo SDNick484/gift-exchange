@@ -473,6 +473,11 @@ def _on_roster(edition_id, pid):
     lists.on_roster(db(), edition_id, pid)
 
 
+def _viewer(slug, person_id):
+    """lists.OWNER, NOBODY or SHOPPER for person_id's page, from this phone's "Who are you?" cookie."""
+    return lists.viewer(request.cookies.get(f"gx_me_{slug}"), person_id)
+
+
 @app.get("/api/x/<slug>")
 @exchange_required
 def exchange_home(slug):
@@ -500,7 +505,7 @@ def person_page(slug, pid):
     if ed is None:
         raise ApiError(404, "No such edition.")
     _on_roster(ed["id"], pid)
-    return jsonify(lists.page(db(), ed["id"], pid))
+    return jsonify(lists.page(db(), ed["id"], pid, marks=_viewer(slug, pid) == lists.SHOPPER))
 
 
 @app.put("/api/x/<slug>/people/<int:pid>/details")

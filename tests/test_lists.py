@@ -1,8 +1,12 @@
 """Participant pages, details, profile values and wish items, with version checks and scoping (Task 6)."""
+import json
+import urllib.parse
+
 import pytest
 
 import app as exchange
-from conftest import add_item, field_id, mk_edition, put_profile, put_roster, save_details
+import lists
+from conftest import add_item, clear_me, field_id, mk_edition, put_profile, put_roster, save_details, set_me
 
 RELOAD = "Someone else just changed this list. Reload to see it."
 
@@ -521,3 +525,73 @@ def test_purge_removes_only_items_deleted_over_a_day_ago(family, fx, clock):
     assert left == {b, c}
     assert family.post(f"/api/x/{fx.slug}/items/{a}/restore", json={}).status_code == 404
     assert family.post(f"/api/x/{fx.slug}/items/{b}/restore", json={}).status_code == 200
+
+
+# ---------------------------------------------------------------- bought ideas: who may see them
+def _me(person_id, name):
+    return json.dumps({"person_id": person_id, "name": name})
+
+
+NOBODY_COOKIES = [
+    None, "", "garbage", "[1]", "[" * 2000, "null", "7",
+    '{"person_id": true, "name": "Sam"}', '{"person_id": "3", "name": "Sam"}', '{"person_id": 3.0, "name": "Sam"}',
+    '{"person_id": -1, "name": "Sam"}', '{"person_id": 0, "name": "Sam"}', '{"name": "Sam"}',
+    _me(3, ""), _me(3, "   "), _me(3, "x" * 61), '{"person_id": 3, "name": 5}', '{"person_id": 3}',
+]
+
+
+def test_viewer_rule():
+    cases = [(_me(3, "Sam"), lists.OWNER), (_me(4, "Jordan"), lists.SHOPPER), (_me(None, "Riley"), lists.SHOPPER),
+             (_me(4, "Zoë 100%"), lists.SHOPPER), (_me(3, "x" * 60), lists.OWNER)]
+    cases += [(raw, lists.NOBODY) for raw in NOBODY_COOKIES]
+    for raw, want in cases:
+        assert lists.viewer(raw, 3) == want, raw
+        if raw:                                   # and as the browser sends it, percent-encoded
+            assert lists.viewer(urllib.parse.quote(raw, safe=""), 3) == want, raw
+
+
+def _page(client, fx, pid):
+    r = client.get(f"/api/x/{fx.slug}/people/{pid}")
+    assert r.status_code == 200, r.get_json()
+    return r
+
+
+def _marked_idea(family, fx):
+    """Two ideas on Sam's list; the first is marked bought by Jordan at second 7 (set straight in the database)."""
+    first = add_item(family, fx, fx.sam, "Socks")
+    add_item(family, fx, fx.sam, "Hat")
+    fx.con.execute("UPDATE wish_item SET bought_at = 7, bought_by = 'Jordan' WHERE id = ?", (first,))
+    return first
+
+
+def test_page_hides_marks_from_owner_and_nobody(family, fx):
+    _marked_idea(family, fx)
+    for who in (None, "garbage", fx.sam):
+        clear_me(family, fx.slug)
+        if who == "garbage":
+            family.set_cookie(f"gx_me_{fx.slug}", "garbage")
+        elif who:
+            set_me(family, fx.slug, who, "Sam")
+        r = _page(family, fx, fx.sam)
+        assert r.get_json()["marks"] is False
+        assert len(r.get_json()["items"]) == 2 and "bought" not in r.get_data(as_text=True)
+
+
+def test_page_shows_marks_to_a_shopper(family, fx):
+    _marked_idea(family, fx)
+    for person_id, name in ((fx.jordan, "Jordan"), (None, "Riley"), (fx.alex, "Zoë 100%")):
+        set_me(family, fx.slug, person_id, name)
+        page = _page(family, fx, fx.sam).get_json()
+        assert page["marks"] is True
+        assert [(i["bought_at"], i["bought_by"]) for i in page["items"]] == [(7, "Jordan"), (None, None)]
+
+
+def test_cookie_for_someone_else_is_a_shopper(family, fx, other):
+    _marked_idea(family, fx)
+    set_me(family, fx.slug, other.alex)           # a person of another exchange: not this page's owner
+    assert _page(family, fx, fx.sam).get_json()["marks"] is True
+    set_me(family, fx.slug, 987654)               # nobody's id at all
+    assert _page(family, fx, fx.sam).get_json()["marks"] is True
+    clear_me(family, fx.slug)
+    set_me(family, other.slug, fx.jordan)         # another exchange's cookie says nothing about this one
+    assert _page(family, fx, fx.sam).get_json()["marks"] is False

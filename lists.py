@@ -17,6 +17,9 @@ Rules kept here:
   the order check, not "already present" for bring-over). `restore_item` clears it while it is set; start-up purges
   rows deleted over a day ago. `bring_over` copies the person's live items from their newest earlier edition.
 - Links go through common.clean_url, so `amazon.com/x ` is stored as `https://amazon.com/x` (review focus 4)."""
+import json
+import urllib.parse
+
 import common
 from common import ApiError, clean_url, text
 from db import transaction
@@ -24,6 +27,7 @@ from db import transaction
 STALE = "Someone else just changed this list. Reload to see it."
 CLOSED = "This year is closed."
 PURGE_AFTER = 86400  # seconds a deleted item can still be restored
+OWNER, NOBODY, SHOPPER = "owner", "nobody", "shopper"  # viewer(): who is looking at a person's page
 MAX_ABOUT, MAX_TITLE, MAX_NOTE, MAX_VALUE, MAX_UPDATED_BY = 4000, 200, 1000, 500, 60
 
 
@@ -104,13 +108,41 @@ def profile(con, person_id: int, exchange_id: int) -> list[dict]:
              "updated_at": r["updated_at"], "updated_by": r["updated_by"]} for r in rows]
 
 
-def item_json(row) -> dict:
-    return {"id": row["id"], "title": row["title"], "url": row["url"], "note": row["note"], "version": row["version"],
+def viewer(raw: str | None, person_id: int) -> str:
+    """Who is looking at person_id's page, going by the plain cookie gx_me_<slug> that whoami.js writes
+    (percent-encoded JSON {"person_id": id or null, "name": 1 to 60 characters}): OWNER when it names that person,
+    SHOPPER when it names anyone else or "Just looking", NOBODY without one or with one of any other shape. The cookie
+    is self-chosen and proves nothing; it decides only whether bought marks are shown and may be set, so an accident
+    doesn't spoil a surprise. Raw JSON is tried first: the server may or may not have percent-decoded the value, and
+    a name can hold a literal %."""
+    for value in (raw, urllib.parse.unquote(raw or "")):
+        try:
+            who = json.loads(value or "")
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(who, dict):
+            return NOBODY
+        pid, name = who.get("person_id", False), who.get("name")
+        if pid is not None and not (type(pid) is int and pid > 0):  # a missing key (False) and true are not ids
+            return NOBODY
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60:
+            return NOBODY
+        return OWNER if pid == person_id else SHOPPER
+    return NOBODY
+
+
+def item_json(row, marks: bool = False) -> dict:
+    """marks: also the bought mark (bought_at, bought_by; None when unmarked). Only for a SHOPPER (see viewer)."""
+    item = {"id": row["id"], "title": row["title"], "url": row["url"], "note": row["note"], "version": row["version"],
             "updated_at": row["updated_at"], "updated_by": row["updated_by"]}
+    if marks:
+        item["bought_at"], item["bought_by"] = row["bought_at"], row["bought_by"]
+    return item
 
 
-def page(con, edition_id: int, person_id: int) -> dict:
-    """Everything on a participant's page for one edition. The caller has checked scope and roster."""
+def page(con, edition_id: int, person_id: int, marks: bool = False) -> dict:
+    """Everything on a participant's page for one edition. The caller has checked scope and roster. marks: whether
+    this phone may see which ideas are bought (a SHOPPER); without it the items carry no trace of a mark."""
     person = con.execute("SELECT p.id, p.name, e.exchange_id FROM person p JOIN edition e ON e.id = ? "
                          "WHERE p.id = ?", (edition_id, person_id)).fetchone()
     part = con.execute("SELECT * FROM participant WHERE edition_id = ? AND person_id = ?",
@@ -122,7 +154,8 @@ def page(con, edition_id: int, person_id: int) -> dict:
             "about": part["about"] if part else "", "amazon_url": part["amazon_url"] if part else None,
             "version": part["version"] if part else 0, "updated_at": part["updated_at"] if part else None,
             "updated_by": part["updated_by"] if part else None,
-            "profile": profile(con, person_id, person["exchange_id"]), "items": [item_json(r) for r in items]}
+            "profile": profile(con, person_id, person["exchange_id"]), "marks": marks,
+            "items": [item_json(r, marks) for r in items]}
 
 
 def people(con, edition_id: int) -> list[dict]:
