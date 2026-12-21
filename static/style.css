@@ -131,6 +131,11 @@ main { max-width: 720px; margin: 0 auto; padding: 0 16px; }
 .pair-msg { flex-basis: 100%; }
 .pair-msg:empty { display: none; }
 .bought { font-weight: 700; }
+.item-bought { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0; }
+.item-bought > * { min-width: 0; }
+.item-bought .bought { overflow-wrap: anywhere; }
+.item-bought-msg { flex-basis: 100%; }
+.item-bought-msg:empty { display: none; }
 .goodnews { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
 .goodnews > * { min-width: 0; }
 .pairs li:last-child { border-bottom: 0; }

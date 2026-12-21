@@ -180,9 +180,26 @@ const renderUp = (it, pos) => (pos > 0 ? `<button class="btn quiet" type="button
 const renderDown = (it, pos, count) => (pos < count - 1 ? `<button class="btn quiet" type="button" data-act="down" aria-label="Move ${esc(it.title)} down">↓ Down</button>` : "");
 const renderItemActions = (it, readOnly, pos, count) => (readOnly ? "" : `
   <div class="btn-row"><button class="btn quiet" type="button" data-act="edit">Edit</button><button class="btn quiet danger" type="button" data-act="delete">Delete</button>${renderUp(it, pos)}${renderDown(it, pos, count)}</div>`);
-export const renderItemView = (it, readOnly, pos, count) => `
+
+// Bought ideas. A shopper (anyone but the person whose list this is) marks one idea bought, so nobody buys it twice;
+// the owner never finds out. The server decides who is a shopper from the "Who are you?" cookie: only then does the
+// page come with marks (page.marks) and bought_at / bought_by on each idea. Without marks nothing is drawn at all.
+export const itemBoughtPath = (slug, itemId) => `/api/x/${q(slug)}/items/${q(itemId)}/bought`;
+const ideaBoughtBy = it => `🎁 Bought · ${it.bought_by ?? ""}`;
+const ideaMarkLabel = it => `Mark ${it.title} bought`;
+const ideaUndoLabel = it => `Undo: ${it.title} is not bought yet`;
+const renderIdeaUndo = (it, readOnly) => (readOnly ? "" : ` <button class="linkish" type="button" data-act="item-unbought" aria-label="${esc(ideaUndoLabel(it))}">Undo</button>`);
+const renderIdeaMark = (it, readOnly) => (readOnly ? "" : `<button class="btn" type="button" data-act="item-bought" aria-label="${esc(ideaMarkLabel(it))}">Mark bought</button>`);
+const renderIdeaBought = (it, readOnly) => (it.bought_at != null
+  ? `<span class="bought" role="status">${esc(ideaBoughtBy(it))}</span>${renderIdeaUndo(it, readOnly)}`
+  : renderIdeaMark(it, readOnly));
+// readOnly: the year is closed, so a bought idea shows its present and nothing can be tapped.
+export const renderItemBought = (it, marks, readOnly) => (!marks || (readOnly && it.bought_at == null) ? "" : `
+    <div class="item-bought" data-slot="item-bought">${renderIdeaBought(it, readOnly)}<div class="item-bought-msg" data-slot="item-bought-msg"></div></div>`);
+
+export const renderItemView = (it, readOnly, pos, count, marks = false) => `
   <li data-id="${esc(it.id)}"><div data-slot="msg"></div>
-    <p class="title">${esc(it.title)}</p>${renderNote(it)}${renderItemLink(it)}${renderItemActions(it, readOnly, pos, count)}</li>`;
+    <p class="title">${esc(it.title)}</p>${renderNote(it)}${renderItemLink(it)}${renderItemBought(it, marks, readOnly)}${renderItemActions(it, readOnly, pos, count)}</li>`;
 
 const renderItemFields = it => `
   <label class="field"><span>What is it?</span><input name="title" type="text" maxlength="200" value="${esc(it.title)}"></label>
@@ -302,7 +319,7 @@ export async function render(ctx) {
     const nodes = page.items.map((it, pos) => {
       const open = items.get(it.id);
       if (open && open.mode !== "view") return open.root;
-      const li = fromHtml(renderItemView, it, readOnly, pos, page.items.length);
+      const li = fromHtml(renderItemView, it, readOnly, pos, page.items.length, page.marks === true);
       items.set(it.id, { kind: "item", id: it.id, root: li, mode: "view" });
       return li;
     });
@@ -352,7 +369,24 @@ export async function render(ctx) {
   });
 
   // ---- who is saving
+  // Which ideas are bought is only for a shopper, and the server decides that from who this phone says it is. So
+  // when that changes, the marks go at once and the page is fetched again; a fetch that fails leaves them hidden.
+  const whoKey = who => (who ? String(who.person_id) : "");
+  let markedFor = whoKey(me(slug));
+  async function redrawMarks() {
+    page.marks = false;
+    drawItems();
+    try {
+      await refresh();
+    } catch {
+      listMsg.innerHTML = renderError("The page couldn't refresh: reload it to see the latest.");
+    }
+  }
   function drawWho() {
+    if (whoKey(me(slug)) !== markedFor) {
+      markedFor = whoKey(me(slug));
+      redrawMarks();
+    }
     view.querySelector(".who")?.replaceWith(fromHtml(renderWho, me(slug)));
     owner = ownerOf(page.person, me(slug), home.pairings, home.people);
     view.querySelector(".whose")?.replaceWith(fromHtml(renderWhose, owner, myHash()));
@@ -580,6 +614,33 @@ export async function render(ctx) {
     list.querySelector(`li[data-id="${u.id}"] [data-act=${step < 0 ? "up" : "down"}]`)?.focus();
   }
 
+  // Mark bought / Undo on one idea. Only that idea's row is redrawn, and only if it isn't being edited.
+  async function markIdea(id, btn, bought) {
+    const msg = () => items.get(id)?.root.querySelector("[data-slot=item-bought-msg]");
+    const fail = text => { const slot = msg(); if (slot) slot.innerHTML = renderError(text); };
+    const who = await whoSaves();
+    if (!who) {
+      fail("Tap your name (or Just looking) first, so your name goes on the mark.");
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const saved = await send("PUT", itemBoughtPath(slug, id), { bought, updated_by: who.name });
+      if (!ctx.alive()) return;
+      const it = itemData(id);
+      const u = items.get(id);
+      if (!it || !u || !page.marks) return;
+      it.bought_at = saved.bought_at;
+      it.bought_by = saved.bought_by;
+      if (u.mode !== "view") return;
+      replaceRoot(u, fromHtml(renderItemView, it, readOnly, page.items.indexOf(it), page.items.length, true));
+      u.root.querySelector("[data-slot=item-bought] button")?.focus();
+    } catch (err) {
+      btn.disabled = false;
+      fail(err?.error ?? "Something went wrong. Try again.");
+    }
+  }
+
   function unitOf(el) {
     const li = el.closest("li[data-id]");
     if (li && list.contains(li)) return items.get(Number(li.dataset.id)) ?? null;
@@ -610,6 +671,10 @@ export async function render(ctx) {
     }
     const u = unitOf(btn);
     if (!u) return;
+    if (act === "item-bought" || act === "item-unbought") {
+      markIdea(u.id, btn, act === "item-bought");
+      return;
+    }
     if (act === "edit" || act === "add-open") openForm(u);
     else if (act === "cancel" || act === "use-saved") closeForm(u);
     else if (act === "reload") reload(u);

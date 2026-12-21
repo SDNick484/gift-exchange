@@ -250,6 +250,14 @@ Later modules are listed so the layout is known; add each to this file when it l
     `gx_seen_bought_<slug>_<edition id>` (`readSeen`/`writeSeen` swallow a missing or refusing store), so a gift
     unmarked and marked again is news again; never in a closed year. The person page has the same control in
     `[data-slot=bought]` only when `ownerOf` says "getting", redrawn when the picker changes who you are.
+  - Bought ideas (`person.js`): drawn only when the page says `marks: true` (the server's call, see "Bought ideas"
+    under Family lists), so the owner's markup is byte-for-byte what it was. `renderItemBought(it, marks, readOnly)`
+    sits between the idea's link and its Edit/Delete row: "🎁 Bought · Jordan" plus Undo, or Mark bought; a closed
+    year shows the present only. The acts are `item-bought`/`item-unbought` (the pairing control keeps
+    `bought`/`unbought`), each button's `aria-label` names the idea, and errors (403, 404) show in the row's
+    `[data-slot=item-bought-msg]`. A tap redraws only that row, and not while it is being edited. When the picker
+    changes who you are (`drawWho`, keyed on `person_id`), the marks are hidden at once and the page refetched;
+    a failed refetch leaves them hidden.
   - Draw screen (`admin-draw.js`, linked from the pairings screen): exclusions save on Add/Remove; a look-back select
     (1 to 3, default 1) and a single-loop checkbox; the preview lists names with Redraw and Publish, and any change to
     the rules or options drops it. Hidden with `drawBlocked(overview)`'s reason unless the year is open with no rows.
