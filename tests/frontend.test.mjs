@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { cleanMe, meCookie, parseMe } from "../static/js/whoami.js";
 import {
   freshValues, lastText, lastUpdate, mergeFresh, ownerOf, profileBody, renderBasicsView, renderConflict, renderDetailsView,
-  itemBoughtPath, renderBoughtSlot, renderItemBought, renderItemView, renderReloaded, renderWhose, savedRows, stamps, UNDO_MS, renderUndo,
+  itemBoughtPath, marksFor, renderBoughtSlot, renderItemBought, renderItemView, renderReloaded, renderWhose, savedRows, stamps, UNDO_MS, renderUndo,
 } from "../static/js/person.js";
 import { choicesFor, chosenOf, drawBlocked, pairsBody, renderChecks, renderDrawLink, rosterOf } from "../static/js/admin-pairings.js";
 import {
@@ -529,4 +529,14 @@ test("ideas: the buyer's name and the title are escaped", () => {
 
 test("ideas: the mark path", () => {
   assert.equal(itemBoughtPath("fam ily", 7), "/api/x/fam%20ily/items/7/bought");
+});
+
+test("ideas: marks are drawn only for a page fetched as a shopper, on a phone that still is one", () => {
+  const sams = marks => ({ person: { id: 2, name: "Sam" }, marks });
+  assert.equal(marksFor(sams(true), { person_id: 3, name: "Jordan" }), true);
+  assert.equal(marksFor(sams(true), { person_id: null, name: "Riley" }), true);    // just looking
+  assert.equal(marksFor(sams(true), { person_id: 2, name: "Sam" }), false);        // a page fetched before the phone became Sam's
+  assert.equal(marksFor(sams(true), null), false);                                 // ... or before it forgot who it is
+  assert.equal(marksFor(sams(false), { person_id: 3, name: "Jordan" }), false);
+  assert.equal(marksFor(sams(undefined), { person_id: 3, name: "Jordan" }), false);
 });

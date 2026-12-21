@@ -184,6 +184,10 @@ const renderItemActions = (it, readOnly, pos, count) => (readOnly ? "" : `
 // Bought ideas. A shopper (anyone but the person whose list this is) marks one idea bought, so nobody buys it twice;
 // the owner never finds out. The server decides who is a shopper from the "Who are you?" cookie: only then does the
 // page come with marks (page.marks) and bought_at / bought_by on each idea. Without marks nothing is drawn at all.
+// Whether to draw them: the page was fetched as a shopper AND this phone is still one. The second half matters when
+// the phone changes hands while a fetch sent as the shopper is still on its way: whatever order the answers land in,
+// and even if the fresh fetch fails, nothing is drawn for the list's owner or for a phone that is nobody.
+export const marksFor = (page, who) => page.marks === true && Boolean(who) && who.person_id !== page.person.id;
 export const itemBoughtPath = (slug, itemId) => `/api/x/${q(slug)}/items/${q(itemId)}/bought`;
 const ideaBoughtBy = it => `🎁 Bought · ${it.bought_by ?? ""}`;
 const ideaMarkLabel = it => `Mark ${it.title} bought`;
@@ -319,7 +323,7 @@ export async function render(ctx) {
     const nodes = page.items.map((it, pos) => {
       const open = items.get(it.id);
       if (open && open.mode !== "view") return open.root;
-      const li = fromHtml(renderItemView, it, readOnly, pos, page.items.length, page.marks === true);
+      const li = fromHtml(renderItemView, it, readOnly, pos, page.items.length, marksFor(page, me(slug)));
       items.set(it.id, { kind: "item", id: it.id, root: li, mode: "view" });
       return li;
     });
@@ -629,7 +633,7 @@ export async function render(ctx) {
       if (!ctx.alive()) return;
       const it = itemData(id);
       const u = items.get(id);
-      if (!it || !u || !page.marks) return;
+      if (!it || !u || !marksFor(page, me(slug))) return;
       it.bought_at = saved.bought_at;
       it.bought_by = saved.bought_by;
       if (u.mode !== "view") return;

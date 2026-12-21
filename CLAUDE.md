@@ -250,8 +250,9 @@ Later modules are listed so the layout is known; add each to this file when it l
     `gx_seen_bought_<slug>_<edition id>` (`readSeen`/`writeSeen` swallow a missing or refusing store), so a gift
     unmarked and marked again is news again; never in a closed year. The person page has the same control in
     `[data-slot=bought]` only when `ownerOf` says "getting", redrawn when the picker changes who you are.
-  - Bought ideas (`person.js`): drawn only when the page says `marks: true` (the server's call, see "Bought ideas"
-    under Family lists), so the owner's markup is byte-for-byte what it was. `renderItemBought(it, marks, readOnly)`
+  - Bought ideas (`person.js`): drawn only when `marksFor(page, me(slug))`: the page says `marks: true` (the server's
+    call, see "Bought ideas" under Family lists) and the cookie still names a shopper now, so a fetch sent before the
+    phone changed hands can't paint marks for the owner whatever order answers land in. So the owner's markup is byte-for-byte what it was. `renderItemBought(it, marks, readOnly)`
     sits between the idea's link and its Edit/Delete row: "🎁 Bought · Jordan" plus Undo, or Mark bought; a closed
     year shows the present only. The acts are `item-bought`/`item-unbought` (the pairing control keeps
     `bought`/`unbought`), each button's `aria-label` names the idea, and errors (403, 404) show in the row's
