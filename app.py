@@ -473,6 +473,11 @@ def _on_roster(edition_id, pid):
     lists.on_roster(db(), edition_id, pid)
 
 
+def _viewer(slug, person_id):
+    """lists.OWNER, NOBODY or SHOPPER for person_id's page, from this phone's "Who are you?" cookie."""
+    return lists.viewer(request.cookies.get(f"gx_me_{slug}"), person_id)
+
+
 @app.get("/api/x/<slug>")
 @exchange_required
 def exchange_home(slug):
@@ -500,7 +505,7 @@ def person_page(slug, pid):
     if ed is None:
         raise ApiError(404, "No such edition.")
     _on_roster(ed["id"], pid)
-    return jsonify(lists.page(db(), ed["id"], pid))
+    return jsonify(lists.page(db(), ed["id"], pid, marks=_viewer(slug, pid) == lists.SHOPPER))
 
 
 @app.put("/api/x/<slug>/people/<int:pid>/details")
@@ -579,6 +584,21 @@ def item_restore(slug, item_id):
     lists.item_of(db(), g.exchange["id"], item_id, deleted=True)
     lists.restore_item(db(), item_id)
     return jsonify(ok=True)
+
+
+@app.put("/api/x/<slug>/items/<int:item_id>/bought")
+@exchange_required
+def item_bought(slug, item_id):
+    """{bought: true|false, updated_by} -> {"bought_at": seconds or null, "bought_by": name or null}. One idea,
+    marked by a shopper: 403 for the person whose list it is and for a phone that hasn't said who it is, who never
+    see the marks either (lists.viewer)."""
+    d = json_body()
+    item = lists.item_of(db(), g.exchange["id"], item_id)
+    if _viewer(slug, item["person_id"]) != lists.SHOPPER:
+        raise ApiError(403, "You can't mark ideas on this list.")
+    if not isinstance(d.get("bought"), bool):
+        raise ApiError(400, "bought must be true or false.")
+    return jsonify(lists.set_item_bought(db(), item_id, d["bought"], lists.updated_by_of(d)))
 
 
 @app.put("/api/x/<slug>/pairings/<int:giver_id>/bought")

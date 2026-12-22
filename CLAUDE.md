@@ -63,7 +63,8 @@ access.py         password hashing, unlock (option C), share links, gx_access/gx
 exchanges.py      exchanges, editions, people, roster, profile fields, current_edition
 pairings.py       draft save, problems, warnings, Mark paired, Unpair, visibility, bought marks
 draw.py           in-app draw: forbidden_pairs, draw (randomized backtracking), preview tokens, publish, exclusions
-lists.py          participant pages, details, profile values, wish items, version checks, scoping helpers
+lists.py          participant pages, details, profile values, wish items, version checks, scoping helpers, the viewer
+                  rule and bought ideas
 static/           index.html (the shell; GET / fills in __APP_NAME__), style.css, manifest.json (GET /manifest.json sets
                   name and short_name), icon.svg, robots.txt
 static/js/        hash-routed ES modules, no build step: main.js (router, header), core.js (esc and formatting, no DOM
@@ -93,7 +94,7 @@ Later modules are listed so the layout is known; add each to this file when it l
   the per-year roster; timestamps are integer epoch seconds; `participant` rows are created lazily on first save.
 - The `pairing` table keeps only `UNIQUE(edition_id, giver_id)`: a draft can hold a doubled recipient or a self-pair so
   `pairings.problems` can name it, and `pairings.mark_paired` is the one guard that an edition is paired as a complete
-  permutation. Schema is v4 (see "Schema v2", "Schema v3" and "Schema v4" below).
+  permutation. Schema is v5 (see "Schema v2" to "Schema v5" below).
 - Schema v2: `wish_item.deleted_at INTEGER` (nullable), added by `db._to_v2` with `ALTER TABLE ... ADD COLUMN` inside
   the migrate transaction. The v1 `SCHEMA` text is never edited (a deployed v1 database was made from it); a fresh
   database runs v1 then v2. `tests/test_db.py` upgrades a populated v1 database and checks the rows survive.
@@ -106,6 +107,10 @@ Later modules are listed so the layout is known; add each to this file when it l
   COLUMN`: when the pair's gift was marked bought. Only the time is stored, never the gift or who marked it. Tests
   that insert into `pairing` name their columns. `tests/test_db.py` upgrades populated v2 and v3 databases through
   the shared `upgraded()` check.
+- Schema v5 (`db._to_v5`): `wish_item.bought_at INTEGER` and `wish_item.bought_by TEXT` (both nullable), added with
+  `ALTER TABLE ... ADD COLUMN`: when a shopper marked the idea bought and the name they go by. The list's owner never
+  gets them back from the server (see "Bought ideas"). `tests/test_db.py`'s `upgraded()` knows which columns each
+  version added (`ADDED`) and upgrades populated v1 to v4 databases.
 - `SECRET_KEY` comes from the environment, else `DATA_DIR/secret.key` (32 random bytes, mode 0600, created on first start).
 - Tests: `tests/conftest.py` sets the environment before importing `app`, gives every test a fresh database, and offers
   the fixtures `client`, `con`, `seed` (one exchange, one edition, people a, b, c) and `clock` (freezes `common.now`
@@ -120,7 +125,9 @@ Later modules are listed so the layout is known; add each to this file when it l
   `paired_edition(admin, x, year, pairs)`, `set_household(admin, ids, label)`, `add_item(client, fx, pid, title,
   raw=False, edition=None, **extra) -> id`, `save_details(client, fx, pid, about=None, amazon_url=None, raw=False,
   edition=None) -> version`, `put_profile(client, fx, pid, values, expected, updated_by="Sam")`, `field_id(fx, label)`
-  and `mark_bought(client, fx, giver_id, bought=True, edition=None, raw=False) -> bought_at`.
+  `mark_bought(client, fx, giver_id, bought=True, edition=None, raw=False) -> bought_at`, `set_me(client, slug,
+  person_id, name="Jordan")` and `clear_me(client, slug)` (the `gx_me_<slug>` cookie; `person_id=None` is "Just
+  looking") and `mark_item(client, fx, item_id, bought=True, raw=False, by="Jordan") -> {"bought_at", "bought_by"}`.
 - Access (`access.py` docstring has the details): one typed password unlocks every active exchange whose hash matches
   (option C); a share link `/x/<slug>/join/<token>` opens only its own exchange, and a bad token sets nothing but still
   redirects. `gx_access` (salt `access`, `{"x": {id: password_version}}`, 400 days, `SameSite=Lax`) is re-issued on every
@@ -206,6 +213,18 @@ Later modules are listed so the layout is known; add each to this file when it l
     earlier edition (by year, same exchange) whose roster had the person; live items are copied to the end of the
     target list, skipping titles already live there (case-insensitive). 400 `Nothing to bring over.` when none; the
     target needs the person on its roster (404) and is 423 when closed.
+  - Bought ideas (spec `docs/superpowers/specs/2026-12-20-item-bought-design.md`): a shopper marks one idea bought and
+    the list's owner never finds out. `lists.viewer(raw cookie, person_id)` reads the plain `gx_me_<slug>` cookie:
+    `OWNER` when it names the page's person, `SHOPPER` for anyone else or "Just looking", `NOBODY` without one or
+    with any other shape (never a 500). The cookie is trusted for nothing else, and this is a guard against
+    accidents, not secrecy. Only a `SHOPPER`'s `GET /people/<pid>` has `"marks": true` and `bought_at`/`bought_by`
+    on each item; for anyone else the response has no `bought` anywhere (tests assert on the raw text).
+    `PUT /items/<id>/bought` `{bought: true|false, updated_by}` -> `{"bought_at", "bought_by"}`: 404 by `item_of`,
+    then 403 `You can't mark ideas on this list.` unless `SHOPPER`, 400 `bought must be true or false.`, 423 closed;
+    an open year is fine. `lists.set_item_bought`: the first mark wins, any shopper clears any mark, and it never
+    touches `version`, `updated_at` or `updated_by` (the owner's open form must still save, and "last changed" must
+    not name the shopper). No other item route returns mark fields. An edit and a delete-then-restore keep the
+    mark; bring-over copies none.
 - Frontend (`static/js/`, Task 7): native ES modules, hash routes, `static/js/package.json` is `{"type": "module"}`.
   - Escaping: markup is built in template literals whose every `${...}` is exactly one call to `esc`, `money`,
     `daysLabel`, `monthLabel` or a `render*` function, never in an unquoted attribute; `innerHTML` is only ever
@@ -231,6 +250,15 @@ Later modules are listed so the layout is known; add each to this file when it l
     `gx_seen_bought_<slug>_<edition id>` (`readSeen`/`writeSeen` swallow a missing or refusing store), so a gift
     unmarked and marked again is news again; never in a closed year. The person page has the same control in
     `[data-slot=bought]` only when `ownerOf` says "getting", redrawn when the picker changes who you are.
+  - Bought ideas (`person.js`): drawn only when `marksFor(page, me(slug))`: the page says `marks: true` (the server's
+    call, see "Bought ideas" under Family lists) and the cookie still names a shopper now, so a fetch sent before the
+    phone changed hands can't paint marks for the owner whatever order answers land in. So the owner's markup is byte-for-byte what it was. `renderItemBought(it, marks, readOnly)`
+    sits between the idea's link and its Edit/Delete row: "🎁 Bought · Jordan" plus Undo, or Mark bought; a closed
+    year shows the present only. The acts are `item-bought`/`item-unbought` (the pairing control keeps
+    `bought`/`unbought`), each button's `aria-label` names the idea, and errors (403, 404) show in the row's
+    `[data-slot=item-bought-msg]`. A tap redraws only that row, and not while it is being edited. When the picker
+    changes who you are (`drawWho`, keyed on `person_id`), the marks are hidden at once and the page refetched;
+    a failed refetch leaves them hidden.
   - Draw screen (`admin-draw.js`, linked from the pairings screen): exclusions save on Add/Remove; a look-back select
     (1 to 3, default 1) and a single-loop checkbox; the preview lists names with Redraw and Publish, and any change to
     the rules or options drops it. Hidden with `drawBlocked(overview)`'s reason unless the year is open with no rows.

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { cleanMe, meCookie, parseMe } from "../static/js/whoami.js";
 import {
   freshValues, lastText, lastUpdate, mergeFresh, ownerOf, profileBody, renderBasicsView, renderConflict, renderDetailsView,
-  renderBoughtSlot, renderItemView, renderReloaded, renderWhose, savedRows, stamps, UNDO_MS, renderUndo,
+  itemBoughtPath, marksFor, renderBoughtSlot, renderItemBought, renderItemView, renderReloaded, renderWhose, savedRows, stamps, UNDO_MS, renderUndo,
 } from "../static/js/person.js";
 import { choicesFor, chosenOf, drawBlocked, pairsBody, renderChecks, renderDrawLink, rosterOf } from "../static/js/admin-pairings.js";
 import {
@@ -484,4 +484,59 @@ test("renderBought: each button says whose gift it is, and the mark is announced
   assert.ok(renderBought(bought, true).includes(`role="status"`));
   const odd = { giver_id: 9, giver: `<b>"x"`, recipient_id: 1, recipient: "Alex", bought_at: null };
   assert.ok(!renderBought(odd, false).includes("<b>"));
+});
+
+// bought ideas: only a shopper's page has marks (the server leaves them out for the list's owner)
+const IDEA = { id: 5, title: "Socks <i>", url: null, note: null, version: 2, updated_at: NOW, updated_by: "Sam", bought_at: 7, bought_by: "Jordan <b>" };
+const OPEN_IDEA = { ...IDEA, bought_at: null, bought_by: null };
+
+test("ideas: no marks, same markup as before", () => {
+  const plain = { id: 5, title: "Socks <i>", url: null, note: null, version: 2, updated_at: NOW, updated_by: "Sam" };
+  for (const readOnly of [false, true]) {
+    const html = renderItemView(IDEA, readOnly, 0, 1);
+    assert.equal(html, renderItemView(IDEA, readOnly, 0, 1, false));
+    assert.equal(html, renderItemView(plain, readOnly, 0, 1));
+    assert.ok(!html.includes("Bought") && !html.includes("item-bought") && !html.includes("Jordan"));
+    assert.equal(renderItemBought(IDEA, false, readOnly), "");
+  }
+});
+
+test("ideas: a shopper sees the mark and Undo", () => {
+  const html = renderItemView(IDEA, false, 0, 1, true);
+  assert.ok(html.includes("🎁 Bought · Jordan &lt;b&gt;") && html.includes('role="status"'));
+  assert.ok(html.includes('data-act="item-unbought"') && !html.includes('data-act="item-bought"'));
+  assert.ok(html.includes('aria-label="Undo: Socks &lt;i&gt; is not bought yet"'));
+  assert.ok(html.includes('data-slot="item-bought-msg"'));
+  assert.ok(html.indexOf("item-unbought") < html.indexOf('data-act="edit"'));   // apart from, and above, Edit/Delete
+  const closed = renderItemView(IDEA, true, 0, 1, true);
+  assert.ok(closed.includes("🎁 Bought · Jordan &lt;b&gt;") && !closed.includes("data-act"));
+});
+
+test("ideas: a shopper can mark an unmarked idea", () => {
+  const html = renderItemView(OPEN_IDEA, false, 0, 1, true);
+  assert.ok(html.includes('data-act="item-bought"') && !html.includes("item-unbought") && !html.includes("🎁"));
+  assert.ok(html.includes('aria-label="Mark Socks &lt;i&gt; bought"') && html.includes(">Mark bought</button>"));
+  assert.equal(renderItemBought(OPEN_IDEA, true, true), "");
+  assert.ok(!renderItemView(OPEN_IDEA, true, 0, 1, true).includes("item-bought"));
+});
+
+test("ideas: the buyer's name and the title are escaped", () => {
+  for (const it of [IDEA, OPEN_IDEA]) {
+    const html = renderItemBought(it, true, false);
+    assert.ok(!html.includes("<b>") && !html.includes("<i>"));
+  }
+});
+
+test("ideas: the mark path", () => {
+  assert.equal(itemBoughtPath("fam ily", 7), "/api/x/fam%20ily/items/7/bought");
+});
+
+test("ideas: marks are drawn only for a page fetched as a shopper, on a phone that still is one", () => {
+  const sams = marks => ({ person: { id: 2, name: "Sam" }, marks });
+  assert.equal(marksFor(sams(true), { person_id: 3, name: "Jordan" }), true);
+  assert.equal(marksFor(sams(true), { person_id: null, name: "Riley" }), true);    // just looking
+  assert.equal(marksFor(sams(true), { person_id: 2, name: "Sam" }), false);        // a page fetched before the phone became Sam's
+  assert.equal(marksFor(sams(true), null), false);                                 // ... or before it forgot who it is
+  assert.equal(marksFor(sams(false), { person_id: 3, name: "Jordan" }), false);
+  assert.equal(marksFor(sams(undefined), { person_id: 3, name: "Jordan" }), false);
 });

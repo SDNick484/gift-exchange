@@ -1,6 +1,7 @@
 """Test setup. settings.py reads the environment once at import, so set it before importing the app,
 and give every test a fresh database."""
 import hashlib
+import json
 import os
 import secrets
 import shutil
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import time
 import types
+import urllib.parse
 
 import pytest
 
@@ -248,3 +250,23 @@ def mark_bought(client, fx, giver_id, bought=True, edition=None, raw=False):
         return r
     assert r.status_code == 200, r.get_json()
     return r.get_json()["bought_at"]
+
+
+def set_me(client, slug, person_id, name="Jordan"):
+    """Who is holding this phone, as whoami.js stores it: the plain cookie gx_me_<slug>. person_id None with a name
+    is "Just looking"."""
+    client.set_cookie(f"gx_me_{slug}", urllib.parse.quote(json.dumps({"person_id": person_id, "name": name}), safe=""))
+
+
+def clear_me(client, slug):
+    client.delete_cookie(f"gx_me_{slug}")
+
+
+def mark_item(client, fx, item_id, bought=True, raw=False, by="Jordan"):
+    """PUT the bought mark on one idea, as the shopper `by`. Returns {"bought_at", "bought_by"} as stored, or the
+    response when raw."""
+    r = client.put(f"/api/x/{fx.slug}/items/{item_id}/bought", json={"bought": bought, "updated_by": by})
+    if raw:
+        return r
+    assert r.status_code == 200, r.get_json()
+    return r.get_json()
